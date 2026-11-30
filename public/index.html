@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f5f5f7">
+<title>Pocket · Student Budget</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Pocket">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="blobs"><i></i><i></i><i></i></div>
+<header class="bar">
+  <button class="icon" id="prev" aria-label="Previous month">‹</button>
+  <h1 id="month">Month</h1>
+  <button class="icon" id="next" aria-label="Next month">›</button>
+</header>
+<main>
+<section class="view on" id="v-home">
+  <div class="card hero">
+    <p class="hi" id="hi"></p>
+    <div class="ringwrap">
+      <svg viewBox="0 0 200 200"><defs>
+        <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a84ff"/><stop offset=".55" stop-color="#bf5af2"/><stop offset="1" stop-color="#ff375f"/></linearGradient>
+        <linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9f0a"/><stop offset="1" stop-color="#ff3b30"/></linearGradient></defs>
+        <circle cx="100" cy="100" r="84" class="rt"/><circle cx="100" cy="100" r="84" class="rf" id="ring" transform="rotate(-90 100 100)"/></svg>
+      <div class="rc"><small>Left to spend</small><b id="left">0</b><em id="perday"></em></div>
+    </div>
+    <div class="chips"><div><small>Income</small><b id="inc">0</b></div><div><small>Spent</small><b id="spent">0</b></div><div><small>Saved</small><b id="saved">0</b></div></div>
+    <p class="pill" id="insight"></p>
+  </div>
+  <div class="card"><h3>Last 7 days</h3><div class="week" id="week"></div></div>
+  <h2>Categories <small>tap a number to set budget</small></h2>
+  <div class="grid" id="cats"></div>
+  <h2>Recent</h2>
+  <div class="card list" id="recent"></div>
+</section>
+
+<section class="view" id="v-act">
+  <h2>Activity</h2>
+  <input class="search" id="q" placeholder="🔍  Search spending…" aria-label="Search">
+  <div class="card list" id="all"></div>
+</section>
+
+<section class="view" id="v-goals">
+  <h2>Goals <button class="link" id="newGoal">+ New goal</button></h2>
+  <div id="goals"></div>
+</section>
+
+<section class="view" id="v-ins">
+  <h2>Insights</h2>
+  <div class="card score"><div class="sc" id="score">–</div><div><b id="scoreT">Budget health</b><p id="scoreD" class="muted"></p></div></div>
+  <div class="grid" id="facts"></div>
+  <div class="card"><h3>Where it went</h3><div class="stack" id="stack"></div><div class="legend" id="legend"></div></div>
+  <div class="card"><h3>Busiest weekdays</h3><div class="week" id="wk"></div></div>
+  <h2>Settings</h2>
+  <div class="card list">
+    <label class="row">Currency<select id="cur"><option>$</option><option>₹</option><option>€</option><option>£</option></select></label>
+    <label class="row">Monthly savings goal<input id="goal" type="number" min="0" inputmode="decimal"></label>
+    <label class="row">New category<input id="newCat" placeholder="Name + Return" maxlength="30"></label>
+  </div>
+</section>
+</main>
+
+<nav class="tabs">
+  <button data-v="home" class="on"><span>🏠</span>Home</button>
+  <button data-v="act"><span>🧾</span>Activity</button>
+  <button class="plus" id="add" aria-label="Add">+</button>
+  <button data-v="goals"><span>🎯</span>Goals</button>
+  <button data-v="ins"><span>✨</span>Insights</button>
+</nav>
+
+<dialog id="sheet"><form method="dialog" id="form">
+  <div class="seg"><button type="button" class="on" data-t="expense">Expense</button><button type="button" data-t="income">Income</button></div>
+  <input id="fAmt" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" required class="amount">
+  <input id="fName" placeholder="Description" maxlength="60" required>
+  <select id="fCat"></select>
+  <input id="fDate" type="date" required>
+  <button class="primary">Add</button><button class="plain" type="button" data-close>Cancel</button>
+</form></dialog>
+<dialog id="gSheet"><form method="dialog" id="gForm">
+  <h3>New goal</h3>
+  <div class="two"><input id="gEmoji" value="🎯" maxlength="2" aria-label="Emoji" class="em"><input id="gName" placeholder="e.g. New laptop" maxlength="40" required></div>
+  <input id="gTarget" type="number" min="1" inputmode="decimal" placeholder="Target amount" required>
+  <button class="primary">Create goal</button><button class="plain" type="button" data-close>Cancel</button>
+</form></dialog>
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
