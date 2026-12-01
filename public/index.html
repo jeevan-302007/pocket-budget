@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f5f5f7">
+<script>try{var t=localStorage.getItem("pocket-theme");if(t==="dark"||(t!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches))document.documentElement.dataset.theme="dark"}catch(e){}</script>
 <title>Pocket · Student Budget</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -50,6 +51,9 @@
 
 <section class="view" id="v-goals">
   <h2>Goals <button class="link" id="newGoal">+ New goal</button></h2>
+  <div class="card"><h3>Monthly saving target</h3>
+    <p class="muted" style="margin:0 0 10px;font-size:.9rem">How much you want to keep unspent each month. Used for your Home tip and health score.</p>
+    <label class="row" style="border:0;padding:0">Save per month<input id="goal" type="number" min="0" inputmode="decimal"></label></div>
   <div id="goals"></div>
 </section>
 
@@ -62,7 +66,7 @@
   <h2>Settings</h2>
   <div class="card list">
     <label class="row">Currency<select id="cur"><option>$</option><option>₹</option><option>€</option><option>£</option></select></label>
-    <label class="row">Monthly savings goal<input id="goal" type="number" min="0" inputmode="decimal"></label>
+    <label class="row">Appearance<select id="theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     <label class="row">New category<input id="newCat" placeholder="Name + Return" maxlength="30"></label>
   </div>
 </section>

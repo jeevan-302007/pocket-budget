@@ -45,10 +45,12 @@ function render() {
   $('week').innerHTML = days.map((d, i) => `<div class="${i === 6 ? 't' : ''}"><i style="height:${Math.max(6, wv[i] / wm * 88)}px" title="${m(wv[i])}"></i>${d.w}</div>`).join('');
 
   // categories
-  $('cats').innerHTML = byCat.map((x, i) => { const p = x.p ? x.s / x.p * 100 : x.s ? 100 : 0, col = COL[i % COL.length];
+  $('cats').innerHTML = byCat.map((x, i) => { const p = x.p ? x.s / x.p * 100 : x.s ? 100 : 0, col = COL[i % COL.length], rem = x.p - x.s;
+    const hint = !x.p ? 'Set a budget' : rem >= 0 ? m(rem) + ' left' + (dl ? ' · ' + m(rem / dl) + '/day' : '') : m(-rem) + ' over';
     return `<div class="card cat"><div class="ic" style="background:${col}22">${emoji(x.n)}</div><p>${esc(x.n)}</p><b>${m(x.s)}</b>
     <div class="track"><i style="width:${Math.min(100, p)}%;background:${p > 100 ? 'var(--red)' : col}"></i></div>
-    <input type="number" min="0" inputmode="decimal" value="${x.p}" data-c="${esc(x.n)}" aria-label="Budget for ${esc(x.n)}"></div>`; }).join('');
+    <small class="muted ${rem < 0 && x.p ? 'neg' : ''}">${hint}</small>
+    <div class="qrow"><input type="number" min="0" inputmode="decimal" value="${x.p}" data-c="${esc(x.n)}" aria-label="Budget for ${esc(x.n)}"><button class="qa" data-q="${esc(x.n)}">+ Today</button></div></div>`; }).join('');
 
   // activity
   const items = [...D.expenses.map(x => ({ ...x, k: 'expenses', t: x.title })), ...D.income.map(x => ({ ...x, k: 'income', t: x.name, category: 'Income' }))].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
@@ -94,7 +96,9 @@ $('q').oninput = render;
 
 function setType(t) { type = t; $$('.seg button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); $('fCat').hidden = t === 'income'; $('fName').placeholder = t === 'income' ? 'Source (e.g. Allowance)' : 'Description'; }
 $$('.seg button').forEach(b => b.onclick = () => setType(b.dataset.t));
-$('add').onclick = () => { $('form').reset(); $('fDate').value = today(); setType('expense'); $('sheet').showModal(); setTimeout(() => $('fAmt').focus(), 120); };
+function openSheet(cat) { $('form').reset(); $('fDate').value = today(); setType('expense'); if (cat) { $('fCat').value = cat; $('fName').value = cat; } $('sheet').showModal(); setTimeout(() => $('fAmt').focus(), 120); }
+$('add').onclick = () => openSheet();
+document.addEventListener('click', e => { const q = e.target.closest('[data-q]'); if (q) openSheet(q.dataset.q); });
 $('newGoal').onclick = () => { $('gForm').reset(); $('gSheet').showModal(); };
 $$('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 $$('dialog').forEach(d => d.onclick = e => { if (e.target === d) d.close(); });
@@ -113,6 +117,13 @@ $('cats').addEventListener('change', async e => { if (e.target.dataset.c) { awai
 $('cur').onchange = async () => { await api('/api/settings', 'PUT', { currency: $('cur').value }); load(); };
 $('goal').onchange = async () => { await api('/api/settings', 'PUT', { goal: $('goal').value || 0 }); load(); };
 $('newCat').onkeydown = async e => { if (e.key === 'Enter' && $('newCat').value.trim()) { await api('/api/budgets', 'PUT', { category: $('newCat').value, planned: 0 }); $('newCat').value = ''; load(); toast('Category added'); } };
+let theme = 'auto'; try { theme = localStorage.getItem('pocket-theme') || 'auto'; } catch (e) {}
+const mq = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() { const d = theme === 'dark' || (theme === 'auto' && mq.matches); document.documentElement.dataset.theme = d ? 'dark' : 'light'; document.querySelector('meta[name=theme-color]').content = d ? '#000000' : '#f5f5f7'; $('theme').value = theme; }
+mq.addEventListener('change', applyTheme);
+$('theme').onchange = e => { theme = e.target.value; try { localStorage.setItem('pocket-theme', theme); } catch (x) {} applyTheme(); };
+applyTheme();
+
 load();
 
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
