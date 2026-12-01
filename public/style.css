@@ -111,3 +111,10 @@ form{display:grid;gap:10px}form h3{text-align:center;margin:0}
 [data-theme=dark] .del{color:#6e6e73}
 [data-theme=dark] .goal .btns button,[data-theme=dark] .qa{background:rgba(10,132,255,.22);color:#64b5ff}
 [data-theme=dark] .pos{color:#30d158}
+/* mobile overflow fix */
+html,body{max-width:100%;overflow-x:hidden}
+.grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.stats,.chips{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid .card,.stats .card,.cat{min-width:0}
+.qrow input{width:0;flex:1 1 0}
+.qa{flex:none}
