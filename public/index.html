@@ -19,7 +19,10 @@
 <div class="blobs"><i></i><i></i><i></i></div>
 <header class="bar">
   <button class="icon" id="prev" aria-label="Previous month">‹</button>
-  <h1 id="month">Month</h1>
+  <div class="bar-mid">
+    <h1 id="month">Month</h1>
+    <span class="sync-pill" id="syncStatus">Synced</span>
+  </div>
   <button class="icon" id="next" aria-label="Next month">›</button>
 </header>
 <main>
@@ -83,7 +86,7 @@
 <dialog id="sheet"><form method="dialog" id="form">
   <div class="seg"><button type="button" class="on" data-t="expense">Expense</button><button type="button" data-t="income">Income</button></div>
   <input id="fAmt" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" required class="amount">
-  <input id="fName" placeholder="Description" maxlength="60" required>
+  <input id="fName" placeholder="Note (optional)" maxlength="60">
   <select id="fCat"></select>
   <input id="fDate" type="date" required>
   <button class="primary">Add</button><button class="plain" type="button" data-close>Cancel</button>
@@ -94,8 +97,9 @@
   <input id="gTarget" type="number" min="1" inputmode="decimal" placeholder="Target amount" required>
   <button class="primary">Create goal</button><button class="plain" type="button" data-close>Cancel</button>
 </form></dialog>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="money.js"></script>
+<script src="store.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -117,4 +117,15 @@ html,body{max-width:100%;overflow-x:hidden}
 .stats,.chips{grid-template-columns:repeat(3,minmax(0,1fr))}
 .grid .card,.stats .card,.cat{min-width:0}
 .qrow input{width:0;flex:1 1 0}
-.qa{flex:none}
+.bar-mid{display:flex;flex-direction:column;align-items:center;gap:2px}
+.sync-pill{font-size:.68rem;font-weight:500;color:var(--muted);line-height:1.2}
+.sync-pill.off{color:var(--red)}
+.qa-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.qa-chip{border:0;background:rgba(10,132,255,.12);color:#0a84ff;border-radius:10px;padding:6px 8px;font:inherit;font-size:.76rem;font-weight:600;cursor:pointer;white-space:nowrap;min-height:32px}
+.qa-chip:active{transform:scale(.94)}
+.qa-chip.custom{background:rgba(120,120,128,.12);color:var(--text)}
+.toast{display:flex;align-items:center;gap:10px;pointer-events:none}
+.toast.show{pointer-events:auto}
+.toast button{border:0;background:rgba(255,255,255,.18);color:#64d2ff;font:inherit;font-size:.82rem;font-weight:700;padding:4px 10px;border-radius:99px;cursor:pointer}
+[data-theme=dark] .qa-chip{background:rgba(10,132,255,.22);color:#64b5ff}
+[data-theme=dark] .qa-chip.custom{background:rgba(255,255,255,.12);color:var(--text)}

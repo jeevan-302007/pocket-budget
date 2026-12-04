@@ -80,5 +80,12 @@ app.delete('/api/goals/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/sync', (req, res) => {
+  const { since, records } = req.body || {};
+  if (records !== undefined && !Array.isArray(records)) return bad(res, 'Invalid sync payload');
+  const result = db.syncRecords(Number(since) || 0, records || []);
+  res.json(result);
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Budget planner running at http://localhost:${PORT}`));

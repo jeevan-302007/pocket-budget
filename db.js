@@ -1,6 +1,7 @@
 const Database = require('better-sqlite3');
 const path = require('path');
 const { DEFAULT_CURRENCY, toMinor } = require('./public/money');
+const { pickWinner } = require('./public/store');
 
 function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.db')) {
   const db = new Database(dbPath);
@@ -12,6 +13,16 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
     CREATE TABLE IF NOT EXISTS budgets(category TEXT PRIMARY KEY, planned INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS goals(id INTEGER PRIMARY KEY, name TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '🎯', target INTEGER NOT NULL, saved INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS sync_records(
+      kind TEXT NOT NULL,
+      id TEXT NOT NULL,
+      data TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      device_id TEXT NOT NULL DEFAULT '',
+      deleted INTEGER NOT NULL DEFAULT 0,
+      server_updated_at INTEGER NOT NULL,
+      PRIMARY KEY (kind, id)
+    );
   `);
 
   const migrate = db.transaction(() => {
@@ -97,6 +108,78 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
     },
     deleteGoal(id) {
       db.prepare('DELETE FROM goals WHERE id = ?').run(id);
+    },
+    syncRecords(since = 0, incoming = []) {
+      const now = Date.now();
+      const totalBefore = db.prepare('SELECT COUNT(*) c FROM sync_records').get().c;
+      const selectOne = db.prepare('SELECT kind, id, data, updated_at, device_id, deleted FROM sync_records WHERE kind = ? AND id = ?');
+      const upsertSync = db.prepare(`
+        INSERT INTO sync_records(kind, id, data, updated_at, device_id, deleted, server_updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(kind, id) DO UPDATE SET
+          data = excluded.data,
+          updated_at = excluded.updated_at,
+          device_id = excluded.device_id,
+          deleted = excluded.deleted,
+          server_updated_at = excluded.server_updated_at
+      `);
+
+      const accepted = [];
+      const applyTx = db.transaction(() => {
+        for (const r of incoming) {
+          if (!r || typeof r.kind !== 'string' || typeof r.id !== 'string') continue;
+          const row = selectOne.get(r.kind, r.id);
+          const existing = row
+            ? {
+                kind: row.kind,
+                id: row.id,
+                data: JSON.parse(row.data),
+                updatedAt: row.updated_at,
+                deviceId: row.device_id,
+                deleted: Boolean(row.deleted),
+              }
+            : null;
+          const candidate = {
+            kind: r.kind.slice(0, 24),
+            id: r.id.slice(0, 80),
+            data: r.data && typeof r.data === 'object' ? r.data : {},
+            updatedAt: Number(r.updatedAt) || now,
+            deviceId: String(r.deviceId || '').slice(0, 80),
+            deleted: Boolean(r.deleted),
+          };
+          const winner = pickWinner(existing, candidate);
+          if (!existing || winner === candidate) {
+            upsertSync.run(
+              candidate.kind,
+              candidate.id,
+              JSON.stringify(candidate.data),
+              candidate.updatedAt,
+              candidate.deviceId,
+              candidate.deleted ? 1 : 0,
+              now
+            );
+          }
+          accepted.push(`${candidate.kind}:${candidate.id}`);
+        }
+      });
+
+      applyTx();
+
+      const serverEmpty = totalBefore === 0 && incoming.length === 0;
+      const rows = db
+        .prepare('SELECT kind, id, data, updated_at, device_id, deleted FROM sync_records WHERE server_updated_at > ?')
+        .all(Number(since) || 0);
+
+      const records = rows.map(row => ({
+        kind: row.kind,
+        id: row.id,
+        data: JSON.parse(row.data),
+        updatedAt: row.updated_at,
+        deviceId: row.device_id,
+        deleted: Boolean(row.deleted),
+      }));
+
+      return { serverTime: now, serverEmpty, accepted, records };
     },
     close() {
       db.close();
