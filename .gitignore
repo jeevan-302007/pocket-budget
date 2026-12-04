@@ -1,3 +1,5 @@
 node_modules
 budget.db
 budget.db-*
+.DS_Store
+**/.DS_Store
