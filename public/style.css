@@ -129,3 +129,13 @@ html,body{max-width:100%;overflow-x:hidden}
 .toast button{border:0;background:rgba(255,255,255,.18);color:#64d2ff;font:inherit;font-size:.82rem;font-weight:700;padding:4px 10px;border-radius:99px;cursor:pointer}
 [data-theme=dark] .qa-chip{background:rgba(10,132,255,.22);color:#64b5ff}
 [data-theme=dark] .qa-chip.custom{background:rgba(255,255,255,.12);color:var(--text)}
+.people-box{display:grid;gap:10px}
+.code-pill{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:1.3rem;font-weight:700;letter-spacing:.1em;text-align:center;padding:12px;border-radius:14px;background:rgba(10,132,255,.1);color:#0a84ff}
+.btn-row{display:flex;gap:8px;flex-wrap:wrap}
+.btn-sec{flex:1;border:0;background:rgba(120,120,128,.12);color:var(--text);font:inherit;font-size:.88rem;font-weight:600;padding:10px 12px;border-radius:12px;cursor:pointer;min-height:40px}
+.btn-danger{border:0;background:rgba(255,59,48,.12);color:var(--red);font:inherit;font-size:.88rem;font-weight:600;padding:10px 12px;border-radius:12px;cursor:pointer;min-height:40px}
+.ro-banner{background:rgba(10,132,255,.12);color:#0a84ff;text-align:center;font-size:.8rem;font-weight:600;padding:6px 12px;border-radius:12px;margin-bottom:10px}
+[data-theme=dark] .code-pill,[data-theme=dark] .ro-banner{background:rgba(10,132,255,.22);color:#64b5ff}
+[data-theme=dark] .btn-sec{background:rgba(255,255,255,.12)}
+.audit-item{display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:.82rem}
+.audit-item:last-child{border:0}

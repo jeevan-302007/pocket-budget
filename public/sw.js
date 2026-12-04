@@ -1,10 +1,11 @@
-const CACHE = 'pocket-v5';
+const CACHE = 'pocket-v6';
 const FILES = [
   '/',
   '/index.html',
   '/style.css',
   '/money.js',
   '/store.js',
+  '/qr.js',
   '/app.js',
   '/manifest.webmanifest',
   '/icon-192.png',

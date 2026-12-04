@@ -1,7 +1,24 @@
 const Database = require('better-sqlite3');
 const path = require('path');
+const crypto = require('node:crypto');
 const { DEFAULT_CURRENCY, toMinor } = require('./public/money');
 const { pickWinner } = require('./public/store');
+
+function hashToken(raw) {
+  return crypto.createHash('sha256').update(String(raw)).digest('hex');
+}
+
+function randomToken() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+function randomInviteCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  const bytes = crypto.randomBytes(8);
+  for (let i = 0; i < 8; i++) out += chars[bytes[i] % chars.length];
+  return out.slice(0, 4) + '-' + out.slice(4);
+}
 
 function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.db')) {
   const db = new Database(dbPath);
@@ -22,6 +39,29 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
       deleted INTEGER NOT NULL DEFAULT 0,
       server_updated_at INTEGER NOT NULL,
       PRIMARY KEY (kind, id)
+    );
+    CREATE TABLE IF NOT EXISTS auth_tokens(
+      id TEXT PRIMARY KEY,
+      token_hash TEXT UNIQUE NOT NULL,
+      role TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      last_seen INTEGER NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS invites(
+      code_hash TEXT PRIMARY KEY,
+      role TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS audit_log(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_role TEXT NOT NULL,
+      action TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
     );
   `);
 
@@ -180,6 +220,91 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
       }));
 
       return { serverTime: now, serverEmpty, accepted, records };
+    },
+    hasOwner() {
+      return db.prepare("SELECT COUNT(*) c FROM auth_tokens WHERE role = 'owner' AND revoked = 0").get().c > 0;
+    },
+    registerOwner(rawToken) {
+      if (!rawToken || typeof rawToken !== 'string' || rawToken.length < 16) return false;
+      if (this.hasOwner()) return false;
+      const now = Date.now();
+      db.prepare('INSERT INTO auth_tokens(id, token_hash, role, label, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('owner', hashToken(rawToken), 'owner', 'Owner', now, now);
+      db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
+        .run('owner', 'owner_registered', 'Owner device connected', now);
+      return true;
+    },
+    verifyToken(rawToken) {
+      if (!rawToken) return null;
+      const row = db.prepare('SELECT id, role, label, created_at, last_seen, revoked FROM auth_tokens WHERE token_hash = ?').get(hashToken(rawToken));
+      if (!row || row.revoked) return null;
+      db.prepare('UPDATE auth_tokens SET last_seen = ? WHERE id = ?').run(Date.now(), row.id);
+      return { id: row.id, role: row.role, label: row.label, lastSeen: row.last_seen };
+    },
+    createInvite(role) {
+      if (!['monitor-view', 'monitor-edit'].includes(role)) return null;
+      const now = Date.now();
+      const expiresAt = now + 24 * 60 * 60 * 1000;
+      const code = randomInviteCode();
+      // Invalidate previous unused invites so there is only one active invite at a time
+      db.prepare('DELETE FROM invites WHERE used_at IS NULL').run();
+      db.prepare('INSERT INTO invites(code_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)')
+        .run(hashToken(code), role, now, expiresAt);
+      db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
+        .run('owner', 'invite_created', `Role: ${role}`, now);
+      return { code, role, expiresAt };
+    },
+    acceptInvite(rawCode, label = 'Partner') {
+      const normalized = String(rawCode || '').trim().toUpperCase();
+      if (!normalized) return { error: 'Invalid code' };
+      const now = Date.now();
+      const inv = db.prepare('SELECT code_hash, role, expires_at, used_at FROM invites WHERE code_hash = ?').get(hashToken(normalized));
+      if (!inv) return { error: 'Invalid invite code' };
+      if (inv.used_at) return { error: 'Invite code already used' };
+      if (inv.expires_at < now) return { error: 'Invite code expired' };
+
+      const partnerToken = randomToken();
+      const tx = db.transaction(() => {
+        db.prepare('UPDATE invites SET used_at = ? WHERE code_hash = ?').run(now, inv.code_hash);
+        // Revoke any previous partner token so there is at most one active monitor
+        db.prepare("UPDATE auth_tokens SET revoked = 1 WHERE role != 'owner'").run();
+        db.prepare('INSERT INTO auth_tokens(id, token_hash, role, label, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)')
+          .run('partner-' + now, hashToken(partnerToken), inv.role, String(label || 'Partner').slice(0, 40), now, now);
+        db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
+          .run(inv.role, 'invite_accepted', `Partner joined as ${inv.role}`, now);
+      });
+      tx();
+      return { token: partnerToken, role: inv.role };
+    },
+    getPeopleStatus() {
+      const partner = db.prepare("SELECT id, role, label, created_at, last_seen FROM auth_tokens WHERE role != 'owner' AND revoked = 0 ORDER BY created_at DESC LIMIT 1").get();
+      const pending = db.prepare('SELECT role, created_at, expires_at FROM invites WHERE used_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1').get(Date.now());
+      const audit = db.prepare('SELECT actor_role, action, detail, created_at FROM audit_log ORDER BY id DESC LIMIT 20').all();
+      return { partner: partner || null, pendingInvite: pending || null, audit };
+    },
+    setPartnerRole(role) {
+      if (!['monitor-view', 'monitor-edit'].includes(role)) return false;
+      const now = Date.now();
+      const res = db.prepare("UPDATE auth_tokens SET role = ? WHERE role != 'owner' AND revoked = 0").run(role);
+      if (res.changes > 0) {
+        db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
+          .run('owner', 'role_changed', `Partner role set to ${role}`, now);
+      }
+      return res.changes > 0;
+    },
+    revokePartner() {
+      const now = Date.now();
+      const res = db.prepare("UPDATE auth_tokens SET revoked = 1 WHERE role != 'owner' AND revoked = 0").run();
+      db.prepare('DELETE FROM invites WHERE used_at IS NULL').run();
+      if (res.changes > 0) {
+        db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
+          .run('owner', 'partner_revoked', 'Partner access revoked', now);
+      }
+      return true;
+    },
+    logAudit(actorRole, action, detail = '') {
+      db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
+        .run(actorRole, action, String(detail).slice(0, 120), Date.now());
     },
     close() {
       db.close();

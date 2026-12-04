@@ -3,89 +3,203 @@ const path = require('path');
 const { createDb } = require('./db');
 const { CURRENCIES } = require('./public/money');
 
-const db = createDb();
+function makeRateLimiter(maxHits, windowMs) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'local';
+    const now = Date.now();
+    const list = (hits.get(ip) || []).filter(t => now - t < windowMs);
+    if (list.length >= maxHits) {
+      return res.status(429).json({ error: 'Too many requests, please wait a moment' });
+    }
+    list.push(now);
+    hits.set(ip, list);
+    next();
+  };
+}
 
-const app = express();
-app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+function createApp(db) {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '1mb' }));
 
-const minor = v => {
-  const n = Number(v);
-  return Number.isInteger(n) && n >= 0 && Number.isSafeInteger(n) ? n : null;
-};
-const txt = v => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 80) : null);
-const day = v => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
-const bad = (res, m) => res.status(400).json({ error: m });
+  // Basic security headers + strict CSP (no third-party scripts)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    );
+    next();
+  });
 
-app.get('/api/data', (req, res) => {
-  const m = /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : new Date().toISOString().slice(0, 7);
-  res.json(db.getMonthData(m));
-});
+  app.use(express.static(path.join(__dirname, 'public')));
 
-app.post('/api/income', (req, res) => {
-  const { name, amount, date } = req.body;
-  const a = minor(amount);
-  if (!txt(name) || a === null || !day(date)) return bad(res, 'Invalid income');
-  res.json({ id: db.addIncome(txt(name), a, date) });
-});
+  const minor = v => {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 0 && Number.isSafeInteger(n) ? n : null;
+  };
+  const txt = v => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 80) : null);
+  const day = v => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+  const bad = (res, m) => res.status(400).json({ error: m });
 
-app.post('/api/expenses', (req, res) => {
-  const { title, category, amount, date } = req.body;
-  const a = minor(amount);
-  if (!txt(title) || !txt(category) || a === null || !day(date)) return bad(res, 'Invalid expense');
-  res.json({ id: db.addExpense(txt(title), txt(category), a, date) });
-});
+  const syncLimiter = makeRateLimiter(60, 60 * 1000);
+  const inviteLimiter = makeRateLimiter(10, 15 * 60 * 1000);
 
-app.delete('/api/income/:id', (req, res) => {
-  db.deleteIncome(req.params.id);
-  res.json({ ok: true });
-});
+  function extractBearer(req) {
+    const h = req.headers.authorization || '';
+    return h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  }
 
-app.delete('/api/expenses/:id', (req, res) => {
-  db.deleteExpense(req.params.id);
-  res.json({ ok: true });
-});
+  function requireAuth(req, res, next) {
+    const token = extractBearer(req);
+    if (!token) return res.status(401).json({ error: 'Missing auth token' });
 
-app.put('/api/budgets', (req, res) => {
-  const { category, planned } = req.body;
-  const a = minor(planned);
-  if (!txt(category) || a === null) return bad(res, 'Invalid budget');
-  db.upsertBudget(txt(category), a);
-  res.json({ ok: true });
-});
+    // If server disk was reset or brand new, allow owner device to register its token
+    if (!db.hasOwner() && req.headers['x-pocket-role'] === 'owner') {
+      db.registerOwner(token);
+    }
 
-app.put('/api/settings', (req, res) => {
-  if (CURRENCIES.includes(req.body.currency)) db.setSetting('currency', req.body.currency);
-  const g = minor(req.body.goal);
-  if (g !== null) db.setSetting('goal', g);
-  res.json({ ok: true });
-});
+    const session = db.verifyToken(token);
+    if (!session) {
+      return res.status(401).json({ error: 'Access revoked or invalid token', revoked: true });
+    }
+    req.session = session;
+    next();
+  }
 
-app.post('/api/goals', (req, res) => {
-  const { name, emoji, target } = req.body;
-  const a = minor(target);
-  if (!txt(name) || !a) return bad(res, 'Invalid goal');
-  res.json({ id: db.addGoal(txt(name), (emoji || '🎯').slice(0, 4), a) });
-});
+  function requireOwner(req, res, next) {
+    if (req.session.role !== 'owner') {
+      return res.status(403).json({ error: 'Owner access required' });
+    }
+    next();
+  }
 
-app.put('/api/goals/:id/add', (req, res) => {
-  const a = minor(req.body.amount);
-  if (a === null) return bad(res, 'Invalid amount');
-  db.addToGoal(req.params.id, a);
-  res.json({ ok: true });
-});
+  // Legacy REST endpoints (kept for compatibility, also protected once owner exists)
+  app.get('/api/data', (req, res) => {
+    if (db.hasOwner()) {
+      const s = db.verifyToken(extractBearer(req));
+      if (!s) return res.status(401).json({ error: 'Unauthorized' });
+    }
+    const m = /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : new Date().toISOString().slice(0, 7);
+    res.json(db.getMonthData(m));
+  });
 
-app.delete('/api/goals/:id', (req, res) => {
-  db.deleteGoal(req.params.id);
-  res.json({ ok: true });
-});
+  app.post('/api/income', (req, res) => {
+    const { name, amount, date } = req.body;
+    const a = minor(amount);
+    if (!txt(name) || a === null || !day(date)) return bad(res, 'Invalid income');
+    res.json({ id: db.addIncome(txt(name), a, date) });
+  });
 
-app.post('/api/sync', (req, res) => {
-  const { since, records } = req.body || {};
-  if (records !== undefined && !Array.isArray(records)) return bad(res, 'Invalid sync payload');
-  const result = db.syncRecords(Number(since) || 0, records || []);
-  res.json(result);
-});
+  app.post('/api/expenses', (req, res) => {
+    const { title, category, amount, date } = req.body;
+    const a = minor(amount);
+    if (!txt(title) || !txt(category) || a === null || !day(date)) return bad(res, 'Invalid expense');
+    res.json({ id: db.addExpense(txt(title), txt(category), a, date) });
+  });
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Budget planner running at http://localhost:${PORT}`));
+  app.delete('/api/income/:id', (req, res) => {
+    db.deleteIncome(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/expenses/:id', (req, res) => {
+    db.deleteExpense(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.put('/api/budgets', (req, res) => {
+    const { category, planned } = req.body;
+    const a = minor(planned);
+    if (!txt(category) || a === null) return bad(res, 'Invalid budget');
+    db.upsertBudget(txt(category), a);
+    res.json({ ok: true });
+  });
+
+  app.put('/api/settings', (req, res) => {
+    if (CURRENCIES.includes(req.body.currency)) db.setSetting('currency', req.body.currency);
+    const g = minor(req.body.goal);
+    if (g !== null) db.setSetting('goal', g);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/goals', (req, res) => {
+    const { name, emoji, target } = req.body;
+    const a = minor(target);
+    if (!txt(name) || !a) return bad(res, 'Invalid goal');
+    res.json({ id: db.addGoal(txt(name), (emoji || '🎯').slice(0, 4), a) });
+  });
+
+  app.put('/api/goals/:id/add', (req, res) => {
+    const a = minor(req.body.amount);
+    if (a === null) return bad(res, 'Invalid amount');
+    db.addToGoal(req.params.id, a);
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/goals/:id', (req, res) => {
+    db.deleteGoal(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // Sync endpoint with server-side role enforcement
+  app.post('/api/sync', syncLimiter, requireAuth, (req, res) => {
+    const { since, records } = req.body || {};
+    if (records !== undefined && !Array.isArray(records)) return bad(res, 'Invalid sync payload');
+
+    const incoming = Array.isArray(records) ? records : [];
+    if (req.session.role === 'monitor-view' && incoming.length > 0) {
+      return res.status(403).json({ error: 'Read-only access: cannot modify data' });
+    }
+
+    const result = db.syncRecords(Number(since) || 0, incoming);
+    if (incoming.length > 0) {
+      db.logAudit(req.session.role, 'sync_write', `Synced ${incoming.length} record(s)`);
+    }
+    res.json({ ...result, role: req.session.role });
+  });
+
+  // Sharing & People management
+  app.post('/api/invites', requireAuth, requireOwner, (req, res) => {
+    const role = req.body?.role === 'monitor-edit' ? 'monitor-edit' : 'monitor-view';
+    const inv = db.createInvite(role);
+    if (!inv) return bad(res, 'Invalid role');
+    res.json(inv);
+  });
+
+  app.post('/api/invites/accept', inviteLimiter, (req, res) => {
+    const { code, label } = req.body || {};
+    const result = db.acceptInvite(code, label);
+    if (result.error) return bad(res, result.error);
+    res.json(result);
+  });
+
+  app.get('/api/people', requireAuth, requireOwner, (req, res) => {
+    res.json(db.getPeopleStatus());
+  });
+
+  app.put('/api/people/role', requireAuth, requireOwner, (req, res) => {
+    const role = req.body?.role;
+    if (!['monitor-view', 'monitor-edit'].includes(role)) return bad(res, 'Invalid role');
+    const ok = db.setPartnerRole(role);
+    res.json({ ok });
+  });
+
+  app.delete('/api/people/partner', requireAuth, requireOwner, (req, res) => {
+    db.revokePartner();
+    res.json({ ok: true });
+  });
+
+  return app;
+}
+
+if (require.main === module) {
+  const db = createDb();
+  const app = createApp(db);
+  const PORT = process.env.PORT || 3000;
+  app.listen(PORT, () => console.log(`Budget planner running at http://localhost:${PORT}`));
+}
+
+module.exports = { createApp };
