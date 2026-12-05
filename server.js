@@ -76,6 +76,19 @@ function createApp(db) {
     next();
   }
 
+  function requireLegacyWriteAuth(req, res, next) {
+    if (!db.hasOwner()) return next();
+    const s = db.verifyToken(extractBearer(req));
+    if (!s) return res.status(401).json({ error: 'Unauthorized' });
+    if (s.role === 'monitor-view') return res.status(403).json({ error: 'Read-only access: cannot modify data' });
+    req.session = s;
+    next();
+  }
+
+  app.get('/healthz', (req, res) => {
+    res.json({ ok: true, time: Date.now() });
+  });
+
   // Legacy REST endpoints (kept for compatibility, also protected once owner exists)
   app.get('/api/data', (req, res) => {
     if (db.hasOwner()) {
@@ -86,31 +99,31 @@ function createApp(db) {
     res.json(db.getMonthData(m));
   });
 
-  app.post('/api/income', (req, res) => {
+  app.post('/api/income', requireLegacyWriteAuth, (req, res) => {
     const { name, amount, date } = req.body;
     const a = minor(amount);
     if (!txt(name) || a === null || !day(date)) return bad(res, 'Invalid income');
     res.json({ id: db.addIncome(txt(name), a, date) });
   });
 
-  app.post('/api/expenses', (req, res) => {
+  app.post('/api/expenses', requireLegacyWriteAuth, (req, res) => {
     const { title, category, amount, date } = req.body;
     const a = minor(amount);
     if (!txt(title) || !txt(category) || a === null || !day(date)) return bad(res, 'Invalid expense');
     res.json({ id: db.addExpense(txt(title), txt(category), a, date) });
   });
 
-  app.delete('/api/income/:id', (req, res) => {
+  app.delete('/api/income/:id', requireLegacyWriteAuth, (req, res) => {
     db.deleteIncome(req.params.id);
     res.json({ ok: true });
   });
 
-  app.delete('/api/expenses/:id', (req, res) => {
+  app.delete('/api/expenses/:id', requireLegacyWriteAuth, (req, res) => {
     db.deleteExpense(req.params.id);
     res.json({ ok: true });
   });
 
-  app.put('/api/budgets', (req, res) => {
+  app.put('/api/budgets', requireLegacyWriteAuth, (req, res) => {
     const { category, planned } = req.body;
     const a = minor(planned);
     if (!txt(category) || a === null) return bad(res, 'Invalid budget');
@@ -118,28 +131,28 @@ function createApp(db) {
     res.json({ ok: true });
   });
 
-  app.put('/api/settings', (req, res) => {
+  app.put('/api/settings', requireLegacyWriteAuth, (req, res) => {
     if (CURRENCIES.includes(req.body.currency)) db.setSetting('currency', req.body.currency);
     const g = minor(req.body.goal);
     if (g !== null) db.setSetting('goal', g);
     res.json({ ok: true });
   });
 
-  app.post('/api/goals', (req, res) => {
+  app.post('/api/goals', requireLegacyWriteAuth, (req, res) => {
     const { name, emoji, target } = req.body;
     const a = minor(target);
     if (!txt(name) || !a) return bad(res, 'Invalid goal');
     res.json({ id: db.addGoal(txt(name), (emoji || '🎯').slice(0, 4), a) });
   });
 
-  app.put('/api/goals/:id/add', (req, res) => {
+  app.put('/api/goals/:id/add', requireLegacyWriteAuth, (req, res) => {
     const a = minor(req.body.amount);
     if (a === null) return bad(res, 'Invalid amount');
     db.addToGoal(req.params.id, a);
     res.json({ ok: true });
   });
 
-  app.delete('/api/goals/:id', (req, res) => {
+  app.delete('/api/goals/:id', requireLegacyWriteAuth, (req, res) => {
     db.deleteGoal(req.params.id);
     res.json({ ok: true });
   });

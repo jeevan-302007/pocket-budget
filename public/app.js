@@ -3,8 +3,10 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const ld = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const today = () => ld(new Date());
 const EM = { rent: '🏠', hostel: '🏠', food: '🍜', transport: '🚌', book: '📚', phone: '📱', fun: '🎉', other: '✨', health: '💊', coffee: '☕', shop: '🛍️', gym: '💪' };
+const CAT_EMOJIS = ['🍔', '🛒', '☕', '🚌', '🏠', '📚', '📱', '🎉', '💊', '🛍️', '💪', '✈️', '🎁', '🐾', '💡', '🏷️'];
 const COL = ['#0a84ff', '#bf5af2', '#ff375f', '#ff9f0a', '#30d158', '#64d2ff', '#ffd60a', '#ac8e68'];
-const emoji = n => { n = n.toLowerCase(); for (const k in EM) if (n.includes(k)) return EM[k]; return '🏷️'; };
+const emoji = n => { n = String(n || '').toLowerCase(); for (const k in EM) if (n.includes(k)) return EM[k]; return '🏷️'; };
+const isIosBrowserTab = () => /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.navigator.standalone && !(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
 
 const { toMinor, fromMinor, formatMoney, sumMinor, calcTotals, DEFAULT_CURRENCY } = window.PocketMoney;
 const store = window.PocketStore.createLocalStore();
@@ -27,13 +29,25 @@ function setAuth(auth) {
 }
 const isReadOnly = () => getAuth().role === 'monitor-view';
 
-let month = today().slice(0, 7), type = 'expense', first = true, syncing = false, activeInvite = null, peopleState = null;
+let month = today().slice(0, 7), type = 'expense', first = true, syncing = false, activeInvite = null, peopleState = null, lastSyncedAtClient = 0, editingCatId = null, selectedCatEmoji = '🏷️';
 
-function setSyncStatus(text, offline = false) {
+function setSyncStatus(text, mode = '') {
   const el = $('syncStatus');
   if (!el) return;
   el.textContent = text;
-  el.classList.toggle('off', offline);
+  el.classList.toggle('off', mode === 'off' || mode === true);
+  el.classList.toggle('warn', mode === 'warn');
+}
+
+function updateLastSyncedLabel() {
+  const el = $('lastSyncedTxt');
+  if (!el) return;
+  if (!lastSyncedAtClient) {
+    el.textContent = 'Not synced yet';
+    return;
+  }
+  const mins = Math.floor((Date.now() - lastSyncedAtClient) / 60000);
+  el.textContent = mins < 1 ? 'Last synced just now' : `Last synced ${mins} min ago`;
 }
 
 function toast(m, undoFn) {
@@ -82,7 +96,10 @@ function updateAppSettings(patch) {
 function getMonthViewData() {
   store.ensureSeeded();
   const settings = getAppSettings();
-  const budgets = store.list('budget').map(r => ({ id: r.id, ...r.data }));
+  const allBudgets = store.list('budget').map(r => ({ id: r.id, ...r.data }));
+  const budgets = allBudgets.filter(b => !b.archived);
+  const archivedBudgets = allBudgets.filter(b => b.archived);
+  const catEmojiMap = new Map(allBudgets.map(b => [b.category, b.emoji || emoji(b.category)]));
   const allTx = store.list('tx').map(r => ({ id: r.id, updatedAt: r.updatedAt, ...r.data }));
   const monthTx = allTx
     .filter(t => String(t.date || '').startsWith(month))
@@ -94,7 +111,7 @@ function getMonthViewData() {
   const recent = allTx.filter(t => t.type !== 'income' && t.type !== 'transfer' && t.date >= cutoffStr);
   const goals = store.list('goal').map(r => ({ id: r.id, ...r.data }));
 
-  return { settings, budgets, monthTx, allTx, recent, goals };
+  return { settings, budgets, archivedBudgets, catEmojiMap, monthTx, allTx, recent, goals };
 }
 
 function getCategoryChips(budget, allTx, currency) {
@@ -127,14 +144,18 @@ function renderPeople() {
   const badge = $('roleBadge');
   const auditCard = $('auditCard');
   if (!card) return;
+  const iosHint = isIosBrowserTab()
+    ? `<div class="ios-hint">Install first (Share → Add to Home Screen), then join inside the app.</div>`
+    : '';
 
   if (auth.role !== 'owner') {
-    badge.textContent = auth.role === 'monitor-view' ? 'Partner · View only' : 'Partner · Can edit';
+    badge.textContent = auth.role === 'monitor-view' ? 'Can view' : 'Can edit';
     auditCard.hidden = true;
     card.innerHTML = `<div class="people-box">
-      <p style="margin:0">Connected privately as <b>${auth.role === 'monitor-view' ? 'Monitor (View only)' : 'Monitor (Can edit)'}</b>.</p>
-      <p class="muted" style="margin:0;font-size:.85rem">Updates arrive automatically every ~20 seconds when online.</p>
-      <button type="button" class="btn-danger" id="leavePartner">Disconnect from partner</button>
+      ${iosHint}
+      <p style="margin:0">Connected ✓ as <b>${auth.role === 'monitor-view' ? 'Can view' : 'Can edit'}</b></p>
+      <p class="muted" style="margin:0;font-size:.85rem">Updates sync automatically every ~20 seconds when online.</p>
+      <button type="button" class="btn-danger" id="leavePartner">Disconnect</button>
     </div>`;
     return;
   }
@@ -146,35 +167,40 @@ function renderPeople() {
   const qrSvg = inv && window.PocketQR ? window.PocketQR.toSvg(inviteUrl, 168) : '';
 
   card.innerHTML = `<div class="people-box">
+    ${iosHint}
     ${p ? `<div class="row" style="padding:4px 0">
-        <div><b>Partner connected</b><br><small class="muted">Last seen: ${esc(timeAgo(p.last_seen))}</small></div>
-        <select id="partnerRole" style="width:auto">
-          <option value="monitor-view" ${p.role === 'monitor-view' ? 'selected' : ''}>View only</option>
+        <div><b>Connected ✓</b><br><small class="muted">Last seen ${esc(timeAgo(p.last_seen))}</small></div>
+        <select id="partnerRole" style="width:auto" aria-label="Partner role">
+          <option value="monitor-view" ${p.role === 'monitor-view' ? 'selected' : ''}>Can view</option>
           <option value="monitor-edit" ${p.role === 'monitor-edit' ? 'selected' : ''}>Can edit</option>
         </select>
       </div>
-      <button type="button" class="btn-danger" id="revokePartner">Revoke partner access</button>`
-      : `<p class="muted" style="margin:0;font-size:.9rem">No partner connected yet. Invite your partner with a private single-use code or QR.</p>`}
-    <div class="row" style="padding:6px 0 0;border-top:1px solid var(--line)">
-      <span>Invite permission</span>
-      <select id="invRole" style="width:auto"><option value="monitor-view">View only</option><option value="monitor-edit">Can edit</option></select>
-    </div>
-    <button type="button" class="primary" id="mkInvite">${inv ? 'Regenerate invite' : 'Create invite code & QR'}</button>
+      <div class="btn-row">
+        <button type="button" class="btn-danger" id="revokePartner">Revoke</button>
+        <button type="button" class="btn-sec" id="reinvitePartner">Re-invite</button>
+      </div>`
+      : `<p class="muted" style="margin:0;font-size:.9rem">Share your budget privately with one partner using a single-use code or QR.</p>
+         <div class="row" style="padding:6px 0 0;border-top:1px solid var(--line)">
+           <span>Partner can</span>
+           <select id="invRole" style="width:auto" aria-label="Invite permission"><option value="monitor-view">Can view</option><option value="monitor-edit">Can edit</option></select>
+         </div>
+         <button type="button" class="primary" id="mkInvite">${inv ? 'New invite code' : 'Invite partner'}</button>`}
     ${inv ? `<div class="code-pill">${esc(inv.code)}</div>
       ${qrSvg}
-      <p class="muted" style="margin:0;font-size:.8rem;text-align:center">Single-use · expires in 24 hours (${inv.role === 'monitor-edit' ? 'Can edit' : 'View only'})</p>
+      <p class="muted" style="margin:0;font-size:.8rem;text-align:center">Single-use · expires in 24 hours (${inv.role === 'monitor-edit' ? 'Can edit' : 'Can view'})</p>
       <div class="btn-row">
         <button type="button" class="btn-sec" id="copyCode" data-v="${esc(inv.code)}">Copy code</button>
         <button type="button" class="btn-sec" id="copyLink" data-v="${esc(inviteUrl)}">Copy link</button>
       </div>` : ''}
-    <button type="button" class="plain" id="openJoin" style="font-size:.85rem">Are you the partner? Join with a code</button>
+    ${!p ? `<button type="button" class="plain" id="openJoin" style="font-size:.85rem">Joining a partner? Enter invite code</button>` : ''}
   </div>`;
 
   if (peopleState?.audit?.length) {
     auditCard.hidden = false;
-    $('auditList').innerHTML = peopleState.audit.slice(0, 8).map(a =>
-      `<div class="audit-item"><span><b>${esc(a.actor_role)}</b> · ${esc(a.detail || a.action)}</span><span class="muted">${esc(timeAgo(a.created_at))}</span></div>`
-    ).join('');
+    $('auditList').innerHTML = peopleState.audit.slice(0, 8).map(a => {
+      const who = a.actor_role === 'owner' ? 'Owner' : a.actor_role === 'monitor-edit' ? 'Partner (Can edit)' : 'Partner (Can view)';
+      return `<div class="audit-item"><span><b>${esc(who)}</b> · ${esc(a.detail || a.action)}</span><span class="muted">${esc(timeAgo(a.created_at))}</span></div>`;
+    }).join('');
   } else {
     auditCard.hidden = true;
   }
@@ -185,8 +211,9 @@ function render() {
   $('add').style.display = ro ? 'none' : '';
   $('cur').disabled = ro;
   $('goal').disabled = ro;
-  $('newCat').disabled = ro;
+  if ($('openNewCat')) $('openNewCat').hidden = ro;
   $('newGoal').hidden = ro;
+  updateLastSyncedLabel();
   let roBanner = $('roBanner');
   if (ro && !roBanner) {
     roBanner = document.createElement('div');
@@ -243,15 +270,28 @@ function render() {
     const p = x.p ? x.s / x.p * 100 : x.s ? 100 : 0, col = COL[i % COL.length], rem = x.p - x.s;
     const hint = !x.p ? 'Set a budget' : rem >= 0 ? m(rem) + ' left' + (dl ? ' · ' + m(Math.floor(rem / dl)) + '/day' : '') : m(-rem) + ' over';
     const chips = getCategoryChips(x.raw, D.allTx, c);
-    return `<div class="card cat"><div class="ic" style="background:${col}22">${emoji(x.n)}</div><p>${esc(x.n)}</p><b>${m(x.s)}</b>
+    const ic = x.raw.emoji || emoji(x.n);
+    return `<div class="card cat">${ro ? '' : `<button type="button" class="cat-edit" data-edit-cat="${esc(x.id)}" aria-label="Edit ${esc(x.n)}">✎</button>`}<div class="ic" style="background:${col}22">${esc(ic)}</div><p>${esc(x.n)}</p><b>${m(x.s)}</b>
     <div class="track"><i style="width:${Math.min(100, Math.max(0, p))}%;background:${p > 100 ? 'var(--red)' : col}"></i></div>
     <small class="muted ${rem < 0 && x.p ? 'neg' : ''}">${hint}</small>
     ${ro ? '' : `<div class="qa-chips">${chips.map(ch => `<button type="button" class="qa-chip" data-qa-cat="${esc(x.n)}" data-qa-amt="${ch.amt}">${esc(ch.label)}</button>`).join('')}<button type="button" class="qa-chip custom" data-q="${esc(x.n)}">Custom</button></div>
     <div class="qrow"><input type="number" min="0" step="0.01" inputmode="decimal" value="${fromMinor(x.p)}" data-c="${esc(x.n)}" aria-label="Budget for ${esc(x.n)}"></div>`}</div>`;
   }).join('');
 
+  const archCard = $('archivedCatsCard');
+  if (archCard) {
+    if (D.archivedBudgets.length && !ro) {
+      archCard.hidden = false;
+      $('archivedCatsList').innerHTML = D.archivedBudgets.map(b =>
+        `<div class="row"><span>${esc(b.emoji || emoji(b.category))} ${esc(b.category)}</span><button type="button" class="link" data-restore-cat="${esc(b.id)}">Restore</button></div>`
+      ).join('');
+    } else {
+      archCard.hidden = true;
+    }
+  }
+
   // activity
-  const row = x => `<div class="item"><div class="l"><div class="ic">${x.type === 'income' ? '💰' : emoji(x.category || 'Other')}</div><div style="min-width:0"><p>${esc(x.title || x.category)}</p><small>${esc(x.category || 'Income')}</small></div></div>
+  const row = x => `<div class="item"><div class="l"><div class="ic">${x.type === 'income' ? '💰' : esc(D.catEmojiMap.get(x.category) || emoji(x.category || 'Other'))}</div><div style="min-width:0"><p>${esc(x.title || x.category)}</p><small>${esc(x.category || 'Income')}</small></div></div>
     <div class="r ${x.type === 'income' || x.type === 'refund' ? 'pos' : ''}">${x.type === 'income' || x.type === 'refund' ? '+' : '-'}${m(x.amount)}${ro ? '' : `<button class="del" data-k="tx" data-id="${esc(x.id)}" aria-label="Delete">✕</button>`}</div></div>`;
   const label = d => d === today() ? 'Today' : d === ld(new Date(Date.now() - 864e5)) ? 'Yesterday' : new Date(d + 'T00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
   $('recent').innerHTML = D.monthTx.length ? D.monthTx.slice(0, 4).map(row).join('') : '<p class="empty">Nothing yet. Tap + to add.</p>';
@@ -327,28 +367,40 @@ async function refreshPeople() {
   } catch {}
 }
 
-async function syncNow() {
-  if (!navigator.onLine) {
-    setSyncStatus('Offline · saved on phone', true);
-    return;
-  }
-  if (syncing) return;
-  syncing = true;
-  setSyncStatus('Syncing…');
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 60000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const auth = getAuth();
-    const state = store.loadState();
-    const dirty = auth.role === 'monitor-view' ? [] : store.getDirty();
-    const res = await fetch('/api/sync', {
+    return await fetch(url, { ...opts, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function syncOnce() {
+  const auth = getAuth();
+  const state = store.loadState();
+  const dirty = auth.role === 'monitor-view' ? [] : store.getDirty();
+  const wakeTimer = setTimeout(() => setSyncStatus('Waking server…', 'warn'), 2500);
+  try {
+    const res = await fetchWithTimeout('/api/sync', {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ since: state.lastSyncAt, records: dirty }),
-    });
+    }, 60000);
+    clearTimeout(wakeTimer);
     if (res.status === 401) {
-      setSyncStatus('Access revoked', true);
-      toast('Partner access was revoked by the owner');
-      return;
+      if (auth.role !== 'owner') {
+        setSyncStatus('Access revoked', 'off');
+        toast('Partner access was revoked or server reset');
+      }
+      return { stop: true };
     }
+    if (res.status === 403) {
+      toast('View-only access: cannot save changes');
+      return { stop: true };
+    }
+    if (res.status >= 500) throw new Error('Server error ' + res.status);
     if (!res.ok) throw new Error('Sync failed');
     const data = await res.json();
     if (data.role && data.role !== auth.role) {
@@ -356,34 +408,68 @@ async function syncNow() {
     }
     if (data.serverEmpty && auth.role === 'owner' && store.getAll().length > 0) {
       // Server DB was reset (e.g. Render free disk restart) -> re-upload full local copy
-      const fullRes = await fetch('/api/sync', {
+      const fullRes = await fetchWithTimeout('/api/sync', {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({ since: 0, records: store.getAll() }),
-      });
+      }, 60000);
       if (fullRes.ok) {
         const fullData = await fullRes.json();
         store.applySyncResult(fullData.records, fullData.accepted, fullData.serverTime);
+      } else {
+        throw new Error('Full re-upload failed');
       }
     } else {
       store.applySyncResult(data.records, data.accepted, data.serverTime);
     }
-    setSyncStatus('Synced');
-    render();
-    refreshPeople();
-  } catch {
-    setSyncStatus('Offline · saved on phone', true);
+    return { ok: true };
+  } catch (err) {
+    clearTimeout(wakeTimer);
+    throw err;
+  }
+}
+
+async function syncNow(manual = false) {
+  if (!navigator.onLine) {
+    setSyncStatus('Offline, saved on phone', 'off');
+    return;
+  }
+  if (syncing) return;
+  syncing = true;
+  setSyncStatus('Syncing…');
+  const backoffs = [2000, 5000, 10000];
+  try {
+    for (let attempt = 0; attempt <= backoffs.length; attempt++) {
+      try {
+        const res = await syncOnce();
+        if (res.stop) return;
+        lastSyncedAtClient = Date.now();
+        setSyncStatus('Synced');
+        updateLastSyncedLabel();
+        render();
+        refreshPeople();
+        if (manual) toast('Synced ✓');
+        return;
+      } catch {
+        if (attempt < backoffs.length && navigator.onLine) {
+          setSyncStatus('Waking server…', 'warn');
+          await new Promise(r => setTimeout(r, backoffs[attempt]));
+        } else {
+          setSyncStatus('Offline, saved on phone', 'off');
+        }
+      }
+    }
   } finally {
     syncing = false;
   }
 }
 
 async function acceptInviteCode(code) {
-  const r = await fetch('/api/invites/accept', {
+  const r = await fetchWithTimeout('/api/invites/accept', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code: String(code || '').trim().toUpperCase(), label: 'Partner' }),
-  });
+  }, 60000);
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || 'Could not join');
   setAuth({ token: data.token, role: data.role });
@@ -398,10 +484,17 @@ async function bootstrap() {
   const invCode = params.get('invite');
   if (invCode) {
     history.replaceState({}, '', location.pathname);
-    try {
-      await acceptInviteCode(invCode);
-    } catch (err) {
-      toast(err.message);
+    if (isIosBrowserTab()) {
+      $('joinForm').reset();
+      $('joinCode').value = invCode.trim().toUpperCase();
+      $('iosInstallHint').hidden = false;
+      $('joinSheet').showModal();
+    } else {
+      try {
+        await acceptInviteCode(invCode);
+      } catch (err) {
+        toast(err.message);
+      }
     }
   }
   if (store.getAll().length === 0 && navigator.onLine && getAuth().role === 'owner') {
@@ -530,6 +623,26 @@ document.addEventListener('click', e => {
     return;
   }
 
+  // Edit category button
+  const editCat = e.target.closest('[data-edit-cat]');
+  if (editCat) {
+    openCategorySheet(editCat.dataset.editCat);
+    return;
+  }
+
+  // Restore archived category
+  const restoreCat = e.target.closest('[data-restore-cat]');
+  if (restoreCat) {
+    const rec = store.list('budget').find(r => r.id === restoreCat.dataset.restoreCat);
+    if (rec) {
+      store.upsert('budget', rec.id, { ...rec.data, archived: false });
+      render();
+      syncNow();
+      toast('Category restored');
+    }
+    return;
+  }
+
   // Quick deposit to goal
   const g = e.target.closest('[data-g]');
   if (g) {
@@ -569,16 +682,91 @@ $('goal').onchange = () => {
   syncNow();
 };
 
-$('newCat').onkeydown = e => {
-  if (e.key === 'Enter' && $('newCat').value.trim()) {
-    const name = $('newCat').value.trim().slice(0, 30);
-    store.upsert('budget', 'budget-' + name.toLowerCase().replace(/\s+/g, '-'), { category: name, planned: 0, favs: [] });
-    $('newCat').value = '';
-    render();
-    syncNow();
-    toast('Category added');
+function renderEmojiGrid() {
+  $('catEmojiGrid').innerHTML = CAT_EMOJIS.map(em =>
+    `<button type="button" class="emoji-btn ${em === selectedCatEmoji ? 'on' : ''}" data-pick-em="${em}" aria-label="${em}">${em}</button>`
+  ).join('');
+}
+
+function openCategorySheet(budgetId = null) {
+  editingCatId = budgetId;
+  $('catForm').reset();
+  if (budgetId) {
+    const rec = store.list('budget').find(r => r.id === budgetId);
+    if (!rec) return;
+    $('catSheetTitle').textContent = 'Edit category';
+    $('catSaveBtn').textContent = 'Save';
+    $('catName').value = rec.data.category || '';
+    $('catBudget').value = rec.data.planned ? fromMinor(rec.data.planned) : '';
+    selectedCatEmoji = rec.data.emoji || emoji(rec.data.category);
+    $('catArchiveBtn').hidden = false;
+  } else {
+    $('catSheetTitle').textContent = 'New category';
+    $('catSaveBtn').textContent = 'Add';
+    selectedCatEmoji = '🏷️';
+    $('catArchiveBtn').hidden = true;
   }
+  renderEmojiGrid();
+  $('catSheet').showModal();
+  setTimeout(() => $('catName').focus(), 80);
+}
+
+$('openNewCat').onclick = () => openCategorySheet(null);
+$('catEmojiGrid').onclick = e => {
+  const btn = e.target.closest('[data-pick-em]');
+  if (!btn) return;
+  selectedCatEmoji = btn.dataset.pickEm;
+  renderEmojiGrid();
 };
+
+$('catForm').onsubmit = e => {
+  e.preventDefault();
+  const name = $('catName').value.trim().slice(0, 30);
+  if (!name) return toast('Enter a category name');
+  const rawBudget = $('catBudget').value.trim();
+  const planned = rawBudget ? toMinor(rawBudget) : 0;
+  if (planned === null) return toast('Enter a valid monthly budget');
+
+  const activeBudgets = store.list('budget').filter(b => !b.data.archived);
+  const dup = activeBudgets.find(b => b.id !== editingCatId && String(b.data.category || '').toLowerCase() === name.toLowerCase());
+  if (dup) return toast('That category already exists');
+
+  if (editingCatId) {
+    const existing = store.list('budget').find(b => b.id === editingCatId);
+    if (!existing) return;
+    const oldName = existing.data.category;
+    store.upsert('budget', editingCatId, { ...existing.data, category: name, emoji: selectedCatEmoji, planned, archived: false });
+    if (oldName && oldName !== name) {
+      for (const tx of store.list('tx')) {
+        if (tx.data.category === oldName) {
+          store.upsert('tx', tx.id, { ...tx.data, category: name });
+        }
+      }
+      if (getAppSettings().lastCategory === oldName) updateAppSettings({ lastCategory: name });
+    }
+    toast('Category updated ✓');
+  } else {
+    store.upsert('budget', null, { category: name, emoji: selectedCatEmoji, planned, favs: [], archived: false });
+    toast('Category added ✓');
+  }
+  $('catSheet').close();
+  render();
+  syncNow();
+};
+
+$('catArchiveBtn').onclick = () => {
+  if (!editingCatId) return;
+  const existing = store.list('budget').find(b => b.id === editingCatId);
+  if (!existing) return;
+  store.upsert('budget', editingCatId, { ...existing.data, archived: true });
+  $('catSheet').close();
+  render();
+  syncNow();
+  toast('Category archived (entries kept)');
+};
+
+$('syncNowBtn').onclick = () => syncNow(true);
+$('syncStatus').onclick = () => syncNow(true);
 
 let theme = 'auto';
 try { theme = localStorage.getItem('pocket-theme') || 'auto'; } catch {}
@@ -597,11 +785,11 @@ $('theme').onchange = e => {
 };
 applyTheme();
 
-addEventListener('online', syncNow);
-addEventListener('offline', () => setSyncStatus('Offline · saved on phone', true));
+addEventListener('online', () => syncNow());
+addEventListener('offline', () => setSyncStatus('Offline, saved on phone', 'off'));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
-addEventListener('focus', syncNow);
-setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 20000);
+addEventListener('focus', () => syncNow());
+setInterval(() => { updateLastSyncedLabel(); if (document.visibilityState === 'visible') syncNow(); }, 20000);
 
 $('joinForm').onsubmit = async e => {
   e.preventDefault();
@@ -631,8 +819,18 @@ $('peopleCard').addEventListener('click', async e => {
     activeInvite = null;
     toast('Partner access revoked');
     refreshPeople();
+  } else if (id === 'reinvitePartner') {
+    const role = $('partnerRole')?.value || 'monitor-view';
+    await fetchWithTimeout('/api/people/partner', { method: 'DELETE', headers: authHeaders() }, 60000);
+    const r = await fetchWithTimeout('/api/invites', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ role }) }, 60000);
+    const data = await r.json();
+    if (!r.ok) return toast(data.error || 'Could not create invite');
+    activeInvite = data;
+    renderPeople();
+    refreshPeople();
   } else if (id === 'openJoin') {
     $('joinForm').reset();
+    $('iosInstallHint').hidden = !isIosBrowserTab();
     $('joinSheet').showModal();
   } else if (id === 'leavePartner') {
     localStorage.removeItem(AUTH_KEY);

@@ -205,10 +205,11 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
 
       applyTx();
 
-      const serverEmpty = totalBefore === 0 && incoming.length === 0;
+      const sinceTs = Number(since) || 0;
+      const serverEmpty = totalBefore === 0 && (sinceTs > 0 || incoming.length === 0);
       const rows = db
         .prepare('SELECT kind, id, data, updated_at, device_id, deleted FROM sync_records WHERE server_updated_at > ?')
-        .all(Number(since) || 0);
+        .all(sinceTs > 0 ? sinceTs - 1 : 0);
 
       const records = rows.map(row => ({
         kind: row.kind,

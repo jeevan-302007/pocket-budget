@@ -70,9 +70,11 @@
   <div class="card list">
     <label class="row">Currency<select id="cur"><option>₹</option><option>$</option><option>€</option><option>£</option></select></label>
     <label class="row">Appearance<select id="theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-    <label class="row">New category<input id="newCat" placeholder="Name + Return" maxlength="30"></label>
+    <div class="row"><span>Categories</span><button type="button" class="link" id="openNewCat">+ New category</button></div>
+    <div class="row"><span>Sync</span><span style="display:flex;align-items:center;gap:8px"><small class="muted" id="lastSyncedTxt">Never</small><button type="button" class="link" id="syncNowBtn">Sync now</button></span></div>
   </div>
-  <h2>People <small id="roleBadge"></small></h2>
+  <div class="card" id="archivedCatsCard" hidden><h3>Archived categories</h3><div id="archivedCatsList"></div></div>
+  <h2>Partner <small id="roleBadge"></small></h2>
   <div class="card" id="peopleCard"></div>
   <div class="card" id="auditCard" hidden><h3>Audit log</h3><div id="auditList"></div></div>
 </section>
@@ -102,9 +104,19 @@
 </form></dialog>
 <dialog id="joinSheet"><form method="dialog" id="joinForm">
   <h3>Join partner's budget</h3>
+  <div id="iosInstallHint" class="ios-hint" hidden>Install first (Share → Add to Home Screen), then join inside the app.</div>
   <p class="muted" style="margin:0;font-size:.9rem;text-align:center">Enter the single-use invite code from your partner. Your phone will stay connected privately.</p>
   <input id="joinCode" placeholder="e.g. ABCD-EFGH" maxlength="12" required style="text-align:center;font-weight:700;letter-spacing:.08em;text-transform:uppercase">
   <button class="primary">Connect</button><button class="plain" type="button" data-close>Cancel</button>
+</form></dialog>
+<dialog id="catSheet"><form method="dialog" id="catForm">
+  <h3 id="catSheetTitle">New category</h3>
+  <input id="catName" placeholder="Category name (e.g. Coffee)" maxlength="30" required>
+  <div class="emoji-grid" id="catEmojiGrid" role="radiogroup" aria-label="Choose emoji"></div>
+  <input id="catBudget" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Monthly budget (optional)">
+  <button class="primary" id="catSaveBtn">Add</button>
+  <button class="btn-danger" type="button" id="catArchiveBtn" hidden>Archive category</button>
+  <button class="plain" type="button" data-close>Cancel</button>
 </form></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="money.js"></script>

@@ -73,4 +73,12 @@ test('db.syncRecords signals serverEmpty and accepts full re-upload without dupl
   ]);
   assert.equal(retry.records.length, 1);
   db.close();
+
+  // Server wiped while client has since > 0 AND 1 dirty record still signals serverEmpty
+  const wipedDb = createDb(':memory:');
+  const dirtyAfterWipe = wipedDb.syncRecords(1000, [
+    { kind: 'tx', id: 'u2', data: { type: 'expense', amount: 2500 }, updatedAt: 2000, deviceId: 'dev-a', deleted: false },
+  ]);
+  assert.equal(dirtyAfterWipe.serverEmpty, true);
+  wipedDb.close();
 });

@@ -17,7 +17,11 @@ Light, Apple-style budget app. Frontend: plain HTML/CSS/JS. Backend: Node.js + E
 - `POST /api/expenses`, `POST /api/income`
 - `DELETE /api/expenses/:id`, `DELETE /api/income/:id`
 - `POST /api/goals`, `PUT /api/goals/:id/add`, `DELETE /api/goals/:id`
-- `PUT /api/budgets` (`{category, planned}`), `PUT /api/settings` (`{currency, goal}`)
+- `GET /healthz` – lightweight health check (`{ ok: true }`)
+- `POST /api/sync`, `POST /api/invites`, `POST /api/invites/accept`, `GET /api/people`, `PUT /api/people/role`, `DELETE /api/people/partner`
+
+### Optional: Keep Render Free Tier Awake
+Render's free tier sleeps after ~15 minutes of inactivity. You can optionally point a free uptime monitor (like UptimeRobot) at `GET /healthz` every 5–10 minutes so the server stays warm.
 
 Data lives only in `budget.db`; back it up by copying that file. There is no login, so keep it on your own machine or add authentication before hosting publicly.
 
