@@ -1,7 +1,16 @@
 const express = require('express');
 const path = require('path');
+const crypto = require('node:crypto');
 const { createDb } = require('./db');
 const { CURRENCIES } = require('./public/money');
+
+function isValidSetupSecret(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string' || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 function makeRateLimiter(maxHits, windowMs) {
   const hits = new Map();
@@ -18,7 +27,11 @@ function makeRateLimiter(maxHits, windowMs) {
   };
 }
 
-function createApp(db) {
+function createApp(db, options = {}) {
+  const setupSecret = typeof options.setupSecret === 'string' ? options.setupSecret : (process.env.SETUP_SECRET || '');
+  if (!setupSecret) {
+    console.warn('WARNING: SETUP_SECRET is not set. Server will refuse to auto-register a new owner.');
+  }
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
@@ -56,9 +69,13 @@ function createApp(db) {
     const token = extractBearer(req);
     if (!token) return res.status(401).json({ error: 'Missing auth token' });
 
-    // If server disk was reset or brand new, allow owner device to register its token
+    // If server disk was reset or brand new, allow owner device with valid setup secret to register its token
     if (!db.hasOwner()) {
       if (req.headers['x-pocket-role'] === 'owner') {
+        const provided = typeof req.headers['x-setup-secret'] === 'string' ? req.headers['x-setup-secret'] : '';
+        if (!isValidSetupSecret(provided, setupSecret)) {
+          return res.status(428).json({ error: 'setup_required' });
+        }
         db.registerOwner(token);
       } else {
         return res.status(503).json({ error: 'Server restarted, waiting for owner to sync', serverWiped: true });
