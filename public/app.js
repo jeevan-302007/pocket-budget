@@ -12,6 +12,16 @@ const { toMinor, fromMinor, formatMoney, sumMinor, calcTotals, DEFAULT_CURRENCY 
 const store = window.PocketStore.createLocalStore();
 
 const AUTH_KEY = 'pocket-auth-v1';
+const SETUP_KEY = 'pocket-setup-v1';
+function getSetupSecret() {
+  try { return localStorage.getItem(SETUP_KEY) || ''; } catch { return ''; }
+}
+function setSetupSecret(v) {
+  try {
+    if (v) localStorage.setItem(SETUP_KEY, v);
+    else localStorage.removeItem(SETUP_KEY);
+  } catch {}
+}
 function getAuth() {
   try {
     const raw = localStorage.getItem(AUTH_KEY);
@@ -333,11 +343,41 @@ function render() {
 
 function authHeaders() {
   const auth = getAuth();
-  return {
+  const headers = {
     'Content-Type': 'application/json',
     Authorization: 'Bearer ' + auth.token,
     'X-Pocket-Role': auth.role,
   };
+  const setup = getSetupSecret();
+  if (setup && auth.role === 'owner') {
+    headers['X-Setup-Secret'] = setup;
+  }
+  return headers;
+}
+
+function promptSetupCode() {
+  let dlg = $('setupSheet');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'setupSheet';
+    dlg.innerHTML = '<form method="dialog" id="setupForm"><h3>Setup code</h3><input id="setupCode" type="password" autocomplete="off" placeholder="Enter setup code" required><button class="primary">Continue</button></form>';
+    document.body.append(dlg);
+    dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+    $('setupForm').onsubmit = e => {
+      e.preventDefault();
+      const code = $('setupCode').value.trim();
+      if (!code) return;
+      setSetupSecret(code);
+      $('setupCode').value = '';
+      dlg.close();
+      syncNow(true);
+    };
+  }
+  if (!dlg.open) {
+    $('setupCode').value = '';
+    dlg.showModal();
+    setTimeout(() => $('setupCode').focus(), 80);
+  }
 }
 
 async function refreshPeople() {
@@ -377,18 +417,32 @@ async function syncOnce() {
       body: JSON.stringify({ since: state.lastSyncAt, records: dirty }),
     }, 60000);
     clearTimeout(wakeTimer);
+    if (res.status === 428) {
+      setSetupSecret('');
+      setSyncStatus('Setup required', 'warn');
+      promptSetupCode();
+      return { stop: true };
+    }
     if (res.status === 503) {
       throw new Error('Server waiting for owner');
     }
     if (res.status === 401) {
-      if (auth.role !== 'owner') {
+      if (auth.role === 'owner' && getSetupSecret()) {
+        setSetupSecret('');
+        promptSetupCode();
+      } else if (auth.role !== 'owner') {
         setSyncStatus('Access revoked', 'off');
         toast('Partner access was revoked or server reset');
       }
       return { stop: true };
     }
     if (res.status === 403) {
-      toast('View-only access: cannot save changes');
+      if (auth.role === 'owner' && getSetupSecret()) {
+        setSetupSecret('');
+        promptSetupCode();
+      } else {
+        toast('View-only access: cannot save changes');
+      }
       return { stop: true };
     }
     if (res.status >= 500) throw new Error('Server error ' + res.status);
