@@ -3,6 +3,12 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { chromium } from 'playwright-core';
 
+const e2eSetupSecret = process.env.E2E_SETUP_SECRET;
+if (!e2eSetupSecret) {
+  console.error('Error: E2E_SETUP_SECRET environment variable is required.');
+  process.exit(1);
+}
+
 const DB_PATH = '/tmp/pocket-two-client-e2e.db';
 for (const ext of ['', '-wal', '-shm']) {
   try { fs.unlinkSync(DB_PATH + ext); } catch {}
@@ -11,7 +17,7 @@ for (const ext of ['', '-wal', '-shm']) {
 const PORT = 3457;
 const BASE = `http://localhost:${PORT}`;
 const server = spawn('node', ['server.js'], {
-  env: { ...process.env, PORT: String(PORT), DB_PATH },
+  env: { ...process.env, PORT: String(PORT), DB_PATH, SETUP_SECRET: e2eSetupSecret },
   stdio: 'ignore',
 });
 
@@ -35,8 +41,12 @@ try {
   const hzBody = await hz.json();
   assert.equal(hzBody.ok, true);
 
-  // 1. Owner loads app, creates a new category via bottom sheet, and invites partner (Can view)
+  // 1. Owner loads app, enters setup code, creates a new category via bottom sheet, and invites partner (Can view)
   await owner.goto(BASE, { waitUntil: 'networkidle' });
+  await owner.waitForSelector('#setupSheet[open]');
+  await owner.fill('#setupCode', e2eSetupSecret);
+  await owner.click('#setupForm button.primary');
+  await owner.waitForFunction(() => document.querySelector('#syncStatus')?.innerText === 'Synced');
   await owner.click('nav.tabs [data-v="ins"]');
   await owner.click('#openNewCat');
   await owner.fill('#catName', 'Coffee');
