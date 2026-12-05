@@ -57,8 +57,12 @@ function createApp(db) {
     if (!token) return res.status(401).json({ error: 'Missing auth token' });
 
     // If server disk was reset or brand new, allow owner device to register its token
-    if (!db.hasOwner() && req.headers['x-pocket-role'] === 'owner') {
-      db.registerOwner(token);
+    if (!db.hasOwner()) {
+      if (req.headers['x-pocket-role'] === 'owner') {
+        db.registerOwner(token);
+      } else {
+        return res.status(503).json({ error: 'Server restarted, waiting for owner to sync', serverWiped: true });
+      }
     }
 
     const session = db.verifyToken(token);
@@ -167,7 +171,7 @@ function createApp(db) {
       return res.status(403).json({ error: 'Read-only access: cannot modify data' });
     }
 
-    const result = db.syncRecords(Number(since) || 0, incoming);
+    const result = db.syncRecords(Number(since) || 0, incoming, { isOwner: req.session.role === 'owner' });
     if (incoming.length > 0) {
       db.logAudit(req.session.role, 'sync_write', `Synced ${incoming.length} record(s)`);
     }

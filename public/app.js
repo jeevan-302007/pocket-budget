@@ -389,6 +389,9 @@ async function syncOnce() {
       body: JSON.stringify({ since: state.lastSyncAt, records: dirty }),
     }, 60000);
     clearTimeout(wakeTimer);
+    if (res.status === 503) {
+      throw new Error('Server waiting for owner');
+    }
     if (res.status === 401) {
       if (auth.role !== 'owner') {
         setSyncStatus('Access revoked', 'off');
@@ -818,6 +821,7 @@ $('peopleCard').addEventListener('click', async e => {
     await fetch('/api/people/partner', { method: 'DELETE', headers: authHeaders() });
     activeInvite = null;
     toast('Partner access revoked');
+    await syncNow();
     refreshPeople();
   } else if (id === 'reinvitePartner') {
     const role = $('partnerRole')?.value || 'monitor-view';
@@ -842,7 +846,7 @@ $('peopleCard').addEventListener('click', async e => {
 $('peopleCard').addEventListener('change', async e => {
   if (e.target.id === 'partnerRole') {
     const r = await fetch('/api/people/role', { method: 'PUT', headers: authHeaders(), body: JSON.stringify({ role: e.target.value }) });
-    if (r.ok) { toast('Partner role updated'); refreshPeople(); }
+    if (r.ok) { toast('Partner role updated'); await syncNow(); refreshPeople(); }
   }
 });
 

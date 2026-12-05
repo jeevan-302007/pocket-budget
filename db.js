@@ -149,7 +149,7 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
     deleteGoal(id) {
       db.prepare('DELETE FROM goals WHERE id = ?').run(id);
     },
-    syncRecords(since = 0, incoming = []) {
+    syncRecords(since = 0, incoming = [], { isOwner = true } = {}) {
       const now = Date.now();
       const totalBefore = db.prepare('SELECT COUNT(*) c FROM sync_records').get().c;
       const selectOne = db.prepare('SELECT kind, id, data, updated_at, device_id, deleted FROM sync_records WHERE kind = ? AND id = ?');
@@ -168,6 +168,7 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
       const applyTx = db.transaction(() => {
         for (const r of incoming) {
           if (!r || typeof r.kind !== 'string' || typeof r.id !== 'string') continue;
+          if (r.kind === 'auth_partner' && !isOwner) continue;
           const row = selectOne.get(r.kind, r.id);
           const existing = row
             ? {
@@ -198,6 +199,16 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
               candidate.deleted ? 1 : 0,
               now
             );
+            if (isOwner && candidate.kind === 'auth_partner' && candidate.id === 'current' && candidate.data.tokenHash) {
+              const d = candidate.data;
+              const role = d.role === 'monitor-edit' ? 'monitor-edit' : 'monitor-view';
+              const revoked = d.revoked ? 1 : 0;
+              db.prepare(`
+                INSERT INTO auth_tokens(id, token_hash, role, label, created_at, last_seen, revoked)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(token_hash) DO UPDATE SET role = excluded.role, revoked = excluded.revoked
+              `).run('partner-' + (d.createdAt || now), String(d.tokenHash), role, String(d.label || 'Partner').slice(0, 40), Number(d.createdAt) || now, now, revoked);
+            }
           }
           accepted.push(`${candidate.kind}:${candidate.id}`);
         }
@@ -211,14 +222,16 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
         .prepare('SELECT kind, id, data, updated_at, device_id, deleted FROM sync_records WHERE server_updated_at > ?')
         .all(sinceTs > 0 ? sinceTs - 1 : 0);
 
-      const records = rows.map(row => ({
-        kind: row.kind,
-        id: row.id,
-        data: JSON.parse(row.data),
-        updatedAt: row.updated_at,
-        deviceId: row.device_id,
-        deleted: Boolean(row.deleted),
-      }));
+      const records = rows
+        .filter(row => isOwner || row.kind !== 'auth_partner')
+        .map(row => ({
+          kind: row.kind,
+          id: row.id,
+          data: JSON.parse(row.data),
+          updatedAt: row.updated_at,
+          deviceId: row.device_id,
+          deleted: Boolean(row.deleted),
+        }));
 
       return { serverTime: now, serverEmpty, accepted, records };
     },
@@ -265,12 +278,19 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
       if (inv.expires_at < now) return { error: 'Invite code expired' };
 
       const partnerToken = randomToken();
+      const tokenHash = hashToken(partnerToken);
+      const cleanLabel = String(label || 'Partner').slice(0, 40);
       const tx = db.transaction(() => {
         db.prepare('UPDATE invites SET used_at = ? WHERE code_hash = ?').run(now, inv.code_hash);
         // Revoke any previous partner token so there is at most one active monitor
         db.prepare("UPDATE auth_tokens SET revoked = 1 WHERE role != 'owner'").run();
         db.prepare('INSERT INTO auth_tokens(id, token_hash, role, label, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)')
-          .run('partner-' + now, hashToken(partnerToken), inv.role, String(label || 'Partner').slice(0, 40), now, now);
+          .run('partner-' + now, tokenHash, inv.role, cleanLabel, now, now);
+        db.prepare(`
+          INSERT INTO sync_records(kind, id, data, updated_at, device_id, deleted, server_updated_at)
+          VALUES ('auth_partner', 'current', ?, ?, 'server', 0, ?)
+          ON CONFLICT(kind, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, device_id = excluded.device_id, deleted = 0, server_updated_at = excluded.server_updated_at
+        `).run(JSON.stringify({ tokenHash, role: inv.role, label: cleanLabel, createdAt: now, revoked: false }), now, now);
         db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
           .run(inv.role, 'invite_accepted', `Partner joined as ${inv.role}`, now);
       });
@@ -286,8 +306,16 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
     setPartnerRole(role) {
       if (!['monitor-view', 'monitor-edit'].includes(role)) return false;
       const now = Date.now();
+      const active = db.prepare("SELECT token_hash, label, created_at FROM auth_tokens WHERE role != 'owner' AND revoked = 0 ORDER BY created_at DESC LIMIT 1").get();
       const res = db.prepare("UPDATE auth_tokens SET role = ? WHERE role != 'owner' AND revoked = 0").run(role);
       if (res.changes > 0) {
+        if (active) {
+          db.prepare(`
+            INSERT INTO sync_records(kind, id, data, updated_at, device_id, deleted, server_updated_at)
+            VALUES ('auth_partner', 'current', ?, ?, 'server', 0, ?)
+            ON CONFLICT(kind, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, device_id = excluded.device_id, deleted = 0, server_updated_at = excluded.server_updated_at
+          `).run(JSON.stringify({ tokenHash: active.token_hash, role, label: active.label, createdAt: active.created_at, revoked: false }), now, now);
+        }
         db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
           .run('owner', 'role_changed', `Partner role set to ${role}`, now);
       }
@@ -295,9 +323,17 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
     },
     revokePartner() {
       const now = Date.now();
+      const active = db.prepare("SELECT token_hash, role, label, created_at FROM auth_tokens WHERE role != 'owner' AND revoked = 0 ORDER BY created_at DESC LIMIT 1").get();
       const res = db.prepare("UPDATE auth_tokens SET revoked = 1 WHERE role != 'owner' AND revoked = 0").run();
       db.prepare('DELETE FROM invites WHERE used_at IS NULL').run();
       if (res.changes > 0) {
+        if (active) {
+          db.prepare(`
+            INSERT INTO sync_records(kind, id, data, updated_at, device_id, deleted, server_updated_at)
+            VALUES ('auth_partner', 'current', ?, ?, 'server', 0, ?)
+            ON CONFLICT(kind, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, device_id = excluded.device_id, deleted = 0, server_updated_at = excluded.server_updated_at
+          `).run(JSON.stringify({ tokenHash: active.token_hash, role: active.role, label: active.label, createdAt: active.created_at, revoked: true }), now, now);
+        }
         db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
           .run('owner', 'partner_revoked', 'Partner access revoked', now);
       }

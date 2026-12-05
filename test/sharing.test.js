@@ -55,3 +55,32 @@ test('role switching and revoking take effect immediately', () => {
   assert.equal(db.verifyToken(ownerTok).role, 'owner');
   db.close();
 });
+
+test('partner reconnects automatically after server DB wipe when owner re-uploads', () => {
+  const db1 = createDb(':memory:');
+  const ownerTok = 'owner-secret-token-123456';
+  db1.registerOwner(ownerTok);
+  const inv = db1.createInvite('monitor-edit');
+  const partner = db1.acceptInvite(inv.code, 'Partner');
+
+  // Owner pulls sync_records (including auth_partner)
+  const ownerPull = db1.syncRecords(0, [], { isOwner: true });
+  const partnerRec = ownerPull.records.find(r => r.kind === 'auth_partner');
+  assert.ok(partnerRec, 'Owner receives auth_partner sync record');
+  db1.close();
+
+  // Simulate Render server DB wipe
+  const db2 = createDb(':memory:');
+  assert.equal(db2.hasOwner(), false);
+  assert.equal(db2.verifyToken(partner.token), null);
+
+  // Owner re-registers and re-uploads local store
+  db2.registerOwner(ownerTok);
+  db2.syncRecords(0, ownerPull.records, { isOwner: true });
+
+  // Partner's existing token works again automatically
+  const verified = db2.verifyToken(partner.token);
+  assert.ok(verified);
+  assert.equal(verified.role, 'monitor-edit');
+  db2.close();
+});
