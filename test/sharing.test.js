@@ -84,3 +84,21 @@ test('partner reconnects automatically after server DB wipe when owner re-upload
   assert.equal(verified.role, 'monitor-edit');
   db2.close();
 });
+
+test('existing database with legacy audit_log table migrates cleanly', () => {
+  const Database = require('better-sqlite3');
+  const fs = require('node:fs');
+  const path = '/tmp/legacy-audit-test.db';
+  try { fs.unlinkSync(path); } catch {}
+  const legacy = new Database(path);
+  legacy.exec('CREATE TABLE audit_log(id INTEGER PRIMARY KEY, actor_role TEXT, action TEXT, detail TEXT, created_at INTEGER)');
+  legacy.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)').run('owner', 'test', 'old', 1);
+  legacy.close();
+
+  const db = createDb(path);
+  assert.equal(db.hasOwner(), false);
+  const status = db.getPeopleStatus();
+  assert.deepEqual(status, { partner: null, pendingInvite: null });
+  db.close();
+  try { fs.unlinkSync(path); } catch {}
+});

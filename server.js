@@ -172,9 +172,6 @@ function createApp(db) {
     }
 
     const result = db.syncRecords(Number(since) || 0, incoming, { isOwner: req.session.role === 'owner' });
-    if (incoming.length > 0) {
-      db.logAudit(req.session.role, 'sync_write', `Synced ${incoming.length} record(s)`);
-    }
     res.json({ ...result, role: req.session.role });
   });
 

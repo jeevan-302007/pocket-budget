@@ -56,13 +56,7 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
       expires_at INTEGER NOT NULL,
       used_at INTEGER
     );
-    CREATE TABLE IF NOT EXISTS audit_log(
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      actor_role TEXT NOT NULL,
-      action TEXT NOT NULL,
-      detail TEXT NOT NULL DEFAULT '',
-      created_at INTEGER NOT NULL
-    );
+    DROP TABLE IF EXISTS audit_log;
   `);
 
   const migrate = db.transaction(() => {
@@ -244,8 +238,6 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
       const now = Date.now();
       db.prepare('INSERT INTO auth_tokens(id, token_hash, role, label, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)')
         .run('owner', hashToken(rawToken), 'owner', 'Owner', now, now);
-      db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
-        .run('owner', 'owner_registered', 'Owner device connected', now);
       return true;
     },
     verifyToken(rawToken) {
@@ -264,8 +256,6 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
       db.prepare('DELETE FROM invites WHERE used_at IS NULL').run();
       db.prepare('INSERT INTO invites(code_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?)')
         .run(hashToken(code), role, now, expiresAt);
-      db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
-        .run('owner', 'invite_created', `Role: ${role}`, now);
       return { code, role, expiresAt };
     },
     acceptInvite(rawCode, label = 'Partner') {
@@ -291,8 +281,6 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
           VALUES ('auth_partner', 'current', ?, ?, 'server', 0, ?)
           ON CONFLICT(kind, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, device_id = excluded.device_id, deleted = 0, server_updated_at = excluded.server_updated_at
         `).run(JSON.stringify({ tokenHash, role: inv.role, label: cleanLabel, createdAt: now, revoked: false }), now, now);
-        db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
-          .run(inv.role, 'invite_accepted', `Partner joined as ${inv.role}`, now);
       });
       tx();
       return { token: partnerToken, role: inv.role };
@@ -300,8 +288,7 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
     getPeopleStatus() {
       const partner = db.prepare("SELECT id, role, label, created_at, last_seen FROM auth_tokens WHERE role != 'owner' AND revoked = 0 ORDER BY created_at DESC LIMIT 1").get();
       const pending = db.prepare('SELECT role, created_at, expires_at FROM invites WHERE used_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1').get(Date.now());
-      const audit = db.prepare('SELECT actor_role, action, detail, created_at FROM audit_log ORDER BY id DESC LIMIT 20').all();
-      return { partner: partner || null, pendingInvite: pending || null, audit };
+      return { partner: partner || null, pendingInvite: pending || null };
     },
     setPartnerRole(role) {
       if (!['monitor-view', 'monitor-edit'].includes(role)) return false;
@@ -316,8 +303,6 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
             ON CONFLICT(kind, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, device_id = excluded.device_id, deleted = 0, server_updated_at = excluded.server_updated_at
           `).run(JSON.stringify({ tokenHash: active.token_hash, role, label: active.label, createdAt: active.created_at, revoked: false }), now, now);
         }
-        db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
-          .run('owner', 'role_changed', `Partner role set to ${role}`, now);
       }
       return res.changes > 0;
     },
@@ -334,14 +319,8 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
             ON CONFLICT(kind, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, device_id = excluded.device_id, deleted = 0, server_updated_at = excluded.server_updated_at
           `).run(JSON.stringify({ tokenHash: active.token_hash, role: active.role, label: active.label, createdAt: active.created_at, revoked: true }), now, now);
         }
-        db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
-          .run('owner', 'partner_revoked', 'Partner access revoked', now);
       }
       return true;
-    },
-    logAudit(actorRole, action, detail = '') {
-      db.prepare('INSERT INTO audit_log(actor_role, action, detail, created_at) VALUES (?, ?, ?, ?)')
-        .run(actorRole, action, String(detail).slice(0, 120), Date.now());
     },
     close() {
       db.close();

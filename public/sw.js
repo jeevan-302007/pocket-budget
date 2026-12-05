@@ -1,4 +1,4 @@
-const CACHE = 'pocket-v7';
+const CACHE = 'pocket-v8';
 const FILES = [
   '/',
   '/index.html',

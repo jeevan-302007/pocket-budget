@@ -137,8 +137,6 @@ html,body{max-width:100%;overflow-x:hidden}
 .ro-banner{background:rgba(10,132,255,.12);color:#0a84ff;text-align:center;font-size:.8rem;font-weight:600;padding:6px 12px;border-radius:12px;margin-bottom:10px}
 [data-theme=dark] .code-pill,[data-theme=dark] .ro-banner{background:rgba(10,132,255,.22);color:#64b5ff}
 [data-theme=dark] .btn-sec{background:rgba(255,255,255,.12)}
-.audit-item{display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:.82rem}
-.audit-item:last-child{border:0}
 .emoji-grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px}
 .emoji-btn{border:1.5px solid transparent;background:rgba(120,120,128,.12);border-radius:10px;font-size:1.25rem;min-height:44px;cursor:pointer;display:grid;place-items:center;padding:0}
 .emoji-btn.on{border-color:#0a84ff;background:rgba(10,132,255,.16)}

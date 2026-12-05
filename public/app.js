@@ -142,7 +142,6 @@ function renderPeople() {
   const auth = getAuth();
   const card = $('peopleCard');
   const badge = $('roleBadge');
-  const auditCard = $('auditCard');
   if (!card) return;
   const iosHint = isIosBrowserTab()
     ? `<div class="ios-hint">Install first (Share → Add to Home Screen), then join inside the app.</div>`
@@ -150,7 +149,6 @@ function renderPeople() {
 
   if (auth.role !== 'owner') {
     badge.textContent = auth.role === 'monitor-view' ? 'Can view' : 'Can edit';
-    auditCard.hidden = true;
     card.innerHTML = `<div class="people-box">
       ${iosHint}
       <p style="margin:0">Connected ✓ as <b>${auth.role === 'monitor-view' ? 'Can view' : 'Can edit'}</b></p>
@@ -194,16 +192,6 @@ function renderPeople() {
       </div>` : ''}
     ${!p ? `<button type="button" class="plain" id="openJoin" style="font-size:.85rem">Joining a partner? Enter invite code</button>` : ''}
   </div>`;
-
-  if (peopleState?.audit?.length) {
-    auditCard.hidden = false;
-    $('auditList').innerHTML = peopleState.audit.slice(0, 8).map(a => {
-      const who = a.actor_role === 'owner' ? 'Owner' : a.actor_role === 'monitor-edit' ? 'Partner (Can edit)' : 'Partner (Can view)';
-      return `<div class="audit-item"><span><b>${esc(who)}</b> · ${esc(a.detail || a.action)}</span><span class="muted">${esc(timeAgo(a.created_at))}</span></div>`;
-    }).join('');
-  } else {
-    auditCard.hidden = true;
-  }
 }
 
 function render() {
