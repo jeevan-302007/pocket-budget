@@ -20,6 +20,11 @@ Light, Apple-style budget app. Frontend: plain HTML/CSS/JS. Backend: Node.js + E
 - `GET /healthz` – lightweight health check (`{ ok: true }`)
 - `POST /api/sync`, `POST /api/invites`, `POST /api/invites/accept`, `GET /api/people`, `PUT /api/people/role`, `DELETE /api/people/partner`
 
+### Deploying safely
+- In your hosting dashboard (e.g. Render → Environment tab), set the `SETUP_SECRET` environment variable to a long random value. Never commit this value to git.
+- Without `SETUP_SECRET` set, the server refuses to register any new owner.
+- After a fresh deploy or server disk wipe, the first owner must enter that setup code in the app on their own device to register and restore sync.
+
 ### Optional: Keep Render Free Tier Awake
 Render's free tier sleeps after ~15 minutes of inactivity. You can optionally point a free uptime monitor (like UptimeRobot) at `GET /healthz` every 5–10 minutes so the server stays warm.
 
