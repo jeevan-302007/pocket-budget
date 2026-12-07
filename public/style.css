@@ -149,3 +149,7 @@ html,body{max-width:100%;overflow-x:hidden}
 [data-theme=dark] .ios-hint{background:rgba(255,159,10,.22);color:#ffb340}
 .sync-pill{cursor:pointer}
 .sync-pill.warn{color:#ff9f0a}
+.join-error{margin:0;color:var(--red);font-size:.86rem;font-weight:600;text-align:center;line-height:1.35}
+.conn-card{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:14px;background:rgba(120,120,128,.08)}
+.conn-card small{display:block;color:var(--muted);font-size:.8rem}
+[data-theme=dark] .conn-card{background:rgba(255,255,255,.08)}

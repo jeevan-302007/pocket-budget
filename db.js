@@ -236,16 +236,40 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
       if (!rawToken || typeof rawToken !== 'string' || rawToken.length < 16) return false;
       if (this.hasOwner()) return false;
       const now = Date.now();
-      db.prepare('INSERT INTO auth_tokens(id, token_hash, role, label, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)')
-        .run('owner', hashToken(rawToken), 'owner', 'Owner', now, now);
+      const tokenHash = hashToken(rawToken);
+      db.prepare(`
+        INSERT INTO auth_tokens(id, token_hash, role, label, created_at, last_seen, revoked)
+        VALUES (?, ?, 'owner', 'Owner', ?, ?, 0)
+        ON CONFLICT(token_hash) DO UPDATE SET role = 'owner', revoked = 0, last_seen = excluded.last_seen
+      `).run('owner-' + tokenHash.slice(0, 12), tokenHash, now, now);
       return true;
     },
-    verifyToken(rawToken) {
-      if (!rawToken) return null;
+    reclaimOwner(rawToken) {
+      if (!rawToken || typeof rawToken !== 'string' || rawToken.length < 16) return false;
+      const now = Date.now();
+      const tokenHash = hashToken(rawToken);
+      const tx = db.transaction(() => {
+        db.prepare("UPDATE auth_tokens SET revoked = 1 WHERE role = 'owner' AND token_hash != ?").run(tokenHash);
+        db.prepare(`
+          INSERT INTO auth_tokens(id, token_hash, role, label, created_at, last_seen, revoked)
+          VALUES (?, ?, 'owner', 'Owner', ?, ?, 0)
+          ON CONFLICT(token_hash) DO UPDATE SET role = 'owner', revoked = 0, last_seen = excluded.last_seen
+        `).run('owner-' + tokenHash.slice(0, 12), tokenHash, now, now);
+      });
+      tx();
+      return true;
+    },
+    getTokenStatus(rawToken) {
+      if (!rawToken) return { status: 'missing' };
       const row = db.prepare('SELECT id, role, label, created_at, last_seen, revoked FROM auth_tokens WHERE token_hash = ?').get(hashToken(rawToken));
-      if (!row || row.revoked) return null;
+      if (!row) return { status: 'not_found' };
+      if (row.revoked) return { status: 'revoked', role: row.role };
       db.prepare('UPDATE auth_tokens SET last_seen = ? WHERE id = ?').run(Date.now(), row.id);
-      return { id: row.id, role: row.role, label: row.label, lastSeen: row.last_seen };
+      return { status: 'ok', session: { id: row.id, role: row.role, label: row.label, lastSeen: row.last_seen } };
+    },
+    verifyToken(rawToken) {
+      const res = this.getTokenStatus(rawToken);
+      return res.status === 'ok' ? res.session : null;
     },
     createInvite(role) {
       if (!['monitor-view', 'monitor-edit'].includes(role)) return null;
@@ -260,12 +284,12 @@ function createDb(dbPath = process.env.DB_PATH || path.join(__dirname, 'budget.d
     },
     acceptInvite(rawCode, label = 'Partner') {
       const normalized = String(rawCode || '').trim().toUpperCase();
-      if (!normalized) return { error: 'Invalid code' };
+      if (!normalized) return { error: 'Code not found' };
       const now = Date.now();
       const inv = db.prepare('SELECT code_hash, role, expires_at, used_at FROM invites WHERE code_hash = ?').get(hashToken(normalized));
-      if (!inv) return { error: 'Invalid invite code' };
-      if (inv.used_at) return { error: 'Invite code already used' };
-      if (inv.expires_at < now) return { error: 'Invite code expired' };
+      if (!inv) return { error: 'Code not found' };
+      if (inv.used_at) return { error: 'Code already used. Ask for a new one' };
+      if (inv.expires_at < now) return { error: 'Code expired. Ask for a new one' };
 
       const partnerToken = randomToken();
       const tokenHash = hashToken(partnerToken);

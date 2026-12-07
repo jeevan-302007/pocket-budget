@@ -18,8 +18,13 @@ function getSetupSecret() {
 }
 function setSetupSecret(v) {
   try {
-    if (v) localStorage.setItem(SETUP_KEY, v);
-    else localStorage.removeItem(SETUP_KEY);
+    if (v) {
+      localStorage.setItem(SETUP_KEY, v);
+      window.PocketStore.idbSet(SETUP_KEY, v);
+    } else {
+      localStorage.removeItem(SETUP_KEY);
+      window.PocketStore.idbDel(SETUP_KEY);
+    }
   } catch {}
 }
 function getAuth() {
@@ -31,15 +36,23 @@ function getAuth() {
   (crypto.getRandomValues ? crypto.getRandomValues(bytes) : bytes.fill(7));
   const token = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
   const auth = { token, role: 'owner' };
-  try { localStorage.setItem(AUTH_KEY, JSON.stringify(auth)); } catch {}
+  try {
+    const raw = JSON.stringify(auth);
+    localStorage.setItem(AUTH_KEY, raw);
+    window.PocketStore.idbSet(AUTH_KEY, raw);
+  } catch {}
   return auth;
 }
 function setAuth(auth) {
-  try { localStorage.setItem(AUTH_KEY, JSON.stringify(auth)); } catch {}
+  try {
+    const raw = JSON.stringify(auth);
+    localStorage.setItem(AUTH_KEY, raw);
+    window.PocketStore.idbSet(AUTH_KEY, raw);
+  } catch {}
 }
 const isReadOnly = () => getAuth().role === 'monitor-view';
 
-let month = today().slice(0, 7), type = 'expense', first = true, syncing = false, activeInvite = null, peopleState = null, lastSyncedAtClient = 0, editingCatId = null, selectedCatEmoji = '🏷️';
+let month = today().slice(0, 7), type = 'expense', first = true, syncing = false, activeInvite = null, peopleState = null, lastSyncedAtClient = 0, editingCatId = null, selectedCatEmoji = '🏷️', connectionState = 'ok', partnerFixOpen = false;
 
 function setSyncStatus(text, mode = '') {
   const el = $('syncStatus');
@@ -148,36 +161,58 @@ function timeAgo(ts) {
   return new Date(ts).toLocaleDateString();
 }
 
+function getConnectionSummary(auth, p) {
+  if (connectionState === 'waking') return { title: 'Server waking up', sub: 'Retrying quietly in the background…' };
+  if (!navigator.onLine) return { title: 'Offline, saved on phone', sub: 'Changes will sync when online.' };
+  if (auth.role !== 'owner') {
+    if (connectionState === 'waiting_owner') return { title: "Waiting for the owner's phone to reconnect", sub: 'Your local data is safe. Retrying…' };
+    if (connectionState === 'revoked') return { title: 'The owner removed your access', sub: 'Ask your partner for a new invite if needed.' };
+    if (connectionState === 'invalid') return { title: 'Connection lost', sub: 'Ask your partner for a new invite.' };
+    return { title: `Connected ✓ · ${auth.role === 'monitor-view' ? 'Can view' : 'Can edit'}`, sub: 'Updates sync automatically when online.' };
+  }
+  if (connectionState === 'owner_locked') return { title: 'Owner key needed', sub: 'Tap Recover owner access below.' };
+  if (p) return { title: `Connected ✓ · last seen ${timeAgo(p.last_seen)}`, sub: p.role === 'monitor-view' ? 'Partner can view' : 'Partner can edit' };
+  return { title: 'Waiting for your partner', sub: 'Share a single-use invite code or QR.' };
+}
+
 function renderPeople() {
   const auth = getAuth();
   const card = $('peopleCard');
   const badge = $('roleBadge');
   if (!card) return;
   const iosHint = isIosBrowserTab()
-    ? `<div class="ios-hint">Install first (Share → Add to Home Screen), then join inside the app.</div>`
+    ? `<div class="ios-hint">Install first (Share → Add to Home Screen), then open the app and tap Join</div>`
     : '';
+  const p = peopleState?.partner;
+  const conn = getConnectionSummary(auth, p);
+  const connHtml = `<div class="conn-card">
+    <div><b>${esc(conn.title)}</b><small>${esc(conn.sub)}</small></div>
+    <button type="button" class="btn-sec" id="fixConnectionBtn" style="flex:none">Fix connection</button>
+  </div>`;
 
   if (auth.role !== 'owner') {
     badge.textContent = auth.role === 'monitor-view' ? 'Can view' : 'Can edit';
     card.innerHTML = `<div class="people-box">
       ${iosHint}
-      <p style="margin:0">Connected ✓ as <b>${auth.role === 'monitor-view' ? 'Can view' : 'Can edit'}</b></p>
-      <p class="muted" style="margin:0;font-size:.85rem">Updates sync automatically every ~20 seconds when online.</p>
-      <button type="button" class="btn-danger" id="leavePartner">Disconnect</button>
+      ${connHtml}
+      ${partnerFixOpen ? `<div class="btn-row">
+        <button type="button" class="btn-sec" id="retryPartnerSync">Retry now</button>
+        <button type="button" class="btn-danger" id="leavePartner">Disconnect</button>
+      </div>` : ''}
     </div>`;
     return;
   }
 
   badge.textContent = 'Owner';
-  const p = peopleState?.partner;
   const inv = activeInvite;
   const inviteUrl = inv ? `${location.origin}/?invite=${inv.code}` : '';
   const qrSvg = inv && window.PocketQR ? window.PocketQR.toSvg(inviteUrl, 168) : '';
 
   card.innerHTML = `<div class="people-box">
     ${iosHint}
+    ${connHtml}
     ${p ? `<div class="row" style="padding:4px 0">
-        <div><b>Connected ✓</b><br><small class="muted">Last seen ${esc(timeAgo(p.last_seen))}</small></div>
+        <span>Partner permission</span>
         <select id="partnerRole" style="width:auto" aria-label="Partner role">
           <option value="monitor-view" ${p.role === 'monitor-view' ? 'selected' : ''}>Can view</option>
           <option value="monitor-edit" ${p.role === 'monitor-edit' ? 'selected' : ''}>Can edit</option>
@@ -187,8 +222,7 @@ function renderPeople() {
         <button type="button" class="btn-danger" id="revokePartner">Revoke</button>
         <button type="button" class="btn-sec" id="reinvitePartner">Re-invite</button>
       </div>`
-      : `<p class="muted" style="margin:0;font-size:.9rem">Share your budget privately with one partner using a single-use code or QR.</p>
-         <div class="row" style="padding:6px 0 0;border-top:1px solid var(--line)">
+      : `<div class="row" style="padding:6px 0 0;border-top:1px solid var(--line)">
            <span>Partner can</span>
            <select id="invRole" style="width:auto" aria-label="Invite permission"><option value="monitor-view">Can view</option><option value="monitor-edit">Can edit</option></select>
          </div>
@@ -200,7 +234,10 @@ function renderPeople() {
         <button type="button" class="btn-sec" id="copyCode" data-v="${esc(inv.code)}">Copy code</button>
         <button type="button" class="btn-sec" id="copyLink" data-v="${esc(inviteUrl)}">Copy link</button>
       </div>` : ''}
-    ${!p ? `<button type="button" class="plain" id="openJoin" style="font-size:.85rem">Joining a partner? Enter invite code</button>` : ''}
+    <div class="btn-row">
+      ${!p ? `<button type="button" class="plain" id="openJoin" style="font-size:.85rem;flex:1">Joining a partner? Enter invite code</button>` : ''}
+      <button type="button" class="plain" id="openRecover" style="font-size:.85rem;flex:1">Recover owner access</button>
+    </div>
   </div>`;
 }
 
@@ -360,9 +397,19 @@ function promptSetupCode() {
   if (!dlg) {
     dlg = document.createElement('dialog');
     dlg.id = 'setupSheet';
-    dlg.innerHTML = '<form method="dialog" id="setupForm"><h3>Setup code</h3><input id="setupCode" type="password" autocomplete="off" placeholder="Enter setup code" required><button class="primary">Continue</button></form>';
+    dlg.innerHTML = `<form method="dialog" id="setupForm">
+      <h3>Owner setup</h3>
+      <p class="muted" style="margin:0;font-size:.88rem;text-align:center">Only the budget owner enters the setup key here. If you were invited by your partner, tap Join below.</p>
+      <input id="setupCode" type="password" autocomplete="off" placeholder="Enter owner setup key" required>
+      <button class="primary">Continue</button>
+      <button type="button" class="plain" id="setupToJoinBtn">I'm the partner — Join with invite code</button>
+    </form>`;
     document.body.append(dlg);
     dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+    $('setupToJoinBtn').onclick = () => {
+      dlg.close();
+      openJoinSheet();
+    };
     $('setupForm').onsubmit = e => {
       e.preventDefault();
       const code = $('setupCode').value.trim();
@@ -409,7 +456,10 @@ async function syncOnce() {
   const auth = getAuth();
   const state = store.loadState();
   const dirty = auth.role === 'monitor-view' ? [] : store.getDirty();
-  const wakeTimer = setTimeout(() => setSyncStatus('Waking server…', 'warn'), 2500);
+  const wakeTimer = setTimeout(() => {
+    connectionState = 'waking';
+    setSyncStatus('Server is waking up, retrying…', 'warn');
+  }, 2500);
   try {
     const res = await fetchWithTimeout('/api/sync', {
       method: 'POST',
@@ -418,36 +468,49 @@ async function syncOnce() {
     }, 60000);
     clearTimeout(wakeTimer);
     if (res.status === 428) {
-      setSetupSecret('');
       setSyncStatus('Setup required', 'warn');
       promptSetupCode();
       return { stop: true };
     }
     if (res.status === 503) {
-      throw new Error('Server waiting for owner');
+      connectionState = 'waiting_owner';
+      setSyncStatus("Waiting for the owner's phone to reconnect", 'warn');
+      renderPeople();
+      throw new Error("Waiting for the owner's phone to reconnect");
     }
     if (res.status === 401) {
-      if (auth.role === 'owner' && getSetupSecret()) {
-        setSetupSecret('');
-        promptSetupCode();
-      } else if (auth.role !== 'owner') {
-        setSyncStatus('Access revoked', 'off');
-        toast('Partner access was revoked or server reset');
+      let errData = {};
+      try { errData = await res.json(); } catch {}
+      if (auth.role === 'owner') {
+        connectionState = 'owner_locked';
+        setSyncStatus('Owner key needed', 'warn');
+        renderPeople();
+        if (!getSetupSecret()) {
+          promptSetupCode();
+        } else {
+          toast('Owner access needs recovery in Settings → Partner');
+        }
+      } else if (errData.revoked === true) {
+        connectionState = 'revoked';
+        setSyncStatus('The owner removed your access', 'off');
+        toast('The owner removed your access');
+        renderPeople();
+      } else {
+        connectionState = 'invalid';
+        setSyncStatus('Connection lost', 'off');
+        toast(errData.error || 'Ask your partner for a new invite');
+        renderPeople();
       }
       return { stop: true };
     }
     if (res.status === 403) {
-      if (auth.role === 'owner' && getSetupSecret()) {
-        setSetupSecret('');
-        promptSetupCode();
-      } else {
-        toast('View-only access: cannot save changes');
-      }
+      toast('View-only access: cannot save changes');
       return { stop: true };
     }
     if (res.status >= 500) throw new Error('Server error ' + res.status);
     if (!res.ok) throw new Error('Sync failed');
     const data = await res.json();
+    connectionState = 'ok';
     if (data.role && data.role !== auth.role) {
       setAuth({ ...auth, role: data.role });
     }
@@ -488,6 +551,7 @@ async function syncNow(manual = false) {
       try {
         const res = await syncOnce();
         if (res.stop) return;
+        connectionState = 'ok';
         lastSyncedAtClient = Date.now();
         setSyncStatus('Synced');
         updateLastSyncedLabel();
@@ -497,10 +561,16 @@ async function syncNow(manual = false) {
         return;
       } catch {
         if (attempt < backoffs.length && navigator.onLine) {
-          setSyncStatus('Waking server…', 'warn');
+          if (connectionState !== 'waiting_owner') {
+            connectionState = 'waking';
+            setSyncStatus('Server is waking up, retrying…', 'warn');
+          }
           await new Promise(r => setTimeout(r, backoffs[attempt]));
         } else {
-          setSyncStatus('Offline, saved on phone', 'off');
+          if (connectionState !== 'waiting_owner') {
+            setSyncStatus('Offline, saved on phone', 'off');
+          }
+          renderPeople();
         }
       }
     }
@@ -509,38 +579,64 @@ async function syncNow(manual = false) {
   }
 }
 
+function showView(v) {
+  $$('.view').forEach(el => el.classList.toggle('on', el.id === 'v-' + v));
+  $$('.tabs [data-v]').forEach(x => x.classList.toggle('on', x.dataset.v === v));
+}
+
+function openJoinSheet(prefillCode = '') {
+  $('joinForm').reset();
+  $('joinError').hidden = true;
+  $('joinError').textContent = '';
+  const code = String(prefillCode || '').trim().toUpperCase();
+  if (code) $('joinCode').value = code;
+  const iosTab = isIosBrowserTab();
+  $('iosInstallHint').hidden = !iosTab;
+  $('copyJoinCodeBtn').hidden = !iosTab;
+  $('joinSubmitBtn').hidden = iosTab;
+  $('joinSheet').showModal();
+  if (!code && !iosTab) setTimeout(() => $('joinCode').focus(), 80);
+}
+
 async function acceptInviteCode(code) {
+  const raw = String(code || '').trim();
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    throw new Error("This is the owner key. Don't share it. Ask your partner for a short invite code.");
+  }
   const r = await fetchWithTimeout('/api/invites/accept', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: String(code || '').trim().toUpperCase(), label: 'Partner' }),
+    body: JSON.stringify({ code: raw, label: 'Partner' }),
   }, 60000);
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || 'Could not join');
+  setSetupSecret('');
   setAuth({ token: data.token, role: data.role });
+  connectionState = 'ok';
   // Clear default local seed so partner pulls owner's exact data cleanly
   localStorage.removeItem(window.PocketStore.STORE_KEY);
+  await window.PocketStore.idbDel(window.PocketStore.STORE_KEY);
   await syncNow();
-  toast('Connected to partner\'s budget! 💚');
+  showView('home');
+  render();
+  toast("Connected to partner's budget! 💚");
 }
 
 async function bootstrap() {
+  await window.PocketStore.idbRestoreKeys(localStorage, [
+    AUTH_KEY,
+    SETUP_KEY,
+    window.PocketStore.STORE_KEY,
+    window.PocketStore.DEVICE_KEY,
+  ]);
   const params = new URLSearchParams(location.search);
   const invCode = params.get('invite');
   if (invCode) {
     history.replaceState({}, '', location.pathname);
-    if (isIosBrowserTab()) {
-      $('joinForm').reset();
-      $('joinCode').value = invCode.trim().toUpperCase();
-      $('iosInstallHint').hidden = false;
-      $('joinSheet').showModal();
-    } else {
-      try {
-        await acceptInviteCode(invCode);
-      } catch (err) {
-        toast(err.message);
-      }
-    }
+    store.ensureSeeded();
+    render();
+    openJoinSheet(invCode);
+    return;
   }
   if (store.getAll().length === 0 && navigator.onLine && getAuth().role === 'owner') {
     try {
@@ -567,8 +663,7 @@ $('prev').onclick = () => shift(-1);
 $('next').onclick = () => shift(1);
 
 $$('.tabs [data-v]').forEach(b => b.onclick = () => {
-  $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v));
-  $$('.tabs [data-v]').forEach(x => x.classList.toggle('on', x === b));
+  showView(b.dataset.v);
   scrollTo({ top: 0, behavior: 'smooth' });
   render();
 });
@@ -838,11 +933,54 @@ setInterval(() => { updateLastSyncedLabel(); if (document.visibilityState === 'v
 
 $('joinForm').onsubmit = async e => {
   e.preventDefault();
+  $('joinError').hidden = true;
   try {
     await acceptInviteCode($('joinCode').value);
     $('joinSheet').close();
   } catch (err) {
+    $('joinError').textContent = err.message;
+    $('joinError').hidden = false;
     toast(err.message);
+  }
+};
+
+$('copyJoinCodeBtn').onclick = () => {
+  const v = $('joinCode').value.trim().toUpperCase();
+  if (v && navigator.clipboard) navigator.clipboard.writeText(v).then(() => toast('Code copied!'));
+};
+
+$('recoverForm').onsubmit = async e => {
+  e.preventDefault();
+  $('recoverError').hidden = true;
+  const key = $('recoverCode').value.trim();
+  if (!key) return;
+  try {
+    const auth = getAuth();
+    const r = await fetchWithTimeout('/api/owner/recover', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + auth.token,
+        'X-Setup-Secret': key,
+      },
+      body: JSON.stringify({}),
+    }, 60000);
+    const data = await r.json();
+    if (!r.ok) {
+      $('recoverError').textContent = data.error || 'Could not recover owner access';
+      $('recoverError').hidden = false;
+      return;
+    }
+    setSetupSecret(key);
+    setAuth({ ...auth, role: 'owner' });
+    connectionState = 'ok';
+    $('recoverCode').value = '';
+    $('recoverSheet').close();
+    await syncNow(true);
+    toast('Owner access restored ✓');
+  } catch {
+    $('recoverError').textContent = 'Server unreachable, please try again';
+    $('recoverError').hidden = false;
   }
 };
 
@@ -856,13 +994,34 @@ $('peopleCard').addEventListener('click', async e => {
     activeInvite = data;
     renderPeople();
     refreshPeople();
+  } else if (id === 'fixConnectionBtn') {
+    const auth = getAuth();
+    if (auth.role === 'owner') {
+      const role = $('partnerRole')?.value || $('invRole')?.value || 'monitor-view';
+      if (peopleState?.partner) {
+        await fetchWithTimeout('/api/people/partner', { method: 'DELETE', headers: authHeaders() }, 60000);
+      }
+      const r = await fetchWithTimeout('/api/invites', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ role }) }, 60000);
+      const data = await r.json();
+      if (!r.ok) return toast(data.error || 'Could not create invite');
+      activeInvite = data;
+      renderPeople();
+      refreshPeople();
+      toast('Fresh invite code ready');
+    } else {
+      partnerFixOpen = !partnerFixOpen;
+      renderPeople();
+    }
+  } else if (id === 'retryPartnerSync') {
+    partnerFixOpen = false;
+    await syncNow(true);
   } else if (id === 'copyCode' || id === 'copyLink') {
     const v = e.target.dataset.v;
     if (navigator.clipboard) navigator.clipboard.writeText(v).then(() => toast('Copied!'));
   } else if (id === 'revokePartner') {
     await fetch('/api/people/partner', { method: 'DELETE', headers: authHeaders() });
     activeInvite = null;
-    toast('Partner access revoked');
+    toast('Partner access removed');
     await syncNow();
     refreshPeople();
   } else if (id === 'reinvitePartner') {
@@ -875,12 +1034,19 @@ $('peopleCard').addEventListener('click', async e => {
     renderPeople();
     refreshPeople();
   } else if (id === 'openJoin') {
-    $('joinForm').reset();
-    $('iosInstallHint').hidden = !isIosBrowserTab();
-    $('joinSheet').showModal();
+    openJoinSheet();
+  } else if (id === 'openRecover') {
+    $('recoverForm').reset();
+    $('recoverError').hidden = true;
+    $('recoverSheet').showModal();
+    setTimeout(() => $('recoverCode').focus(), 80);
   } else if (id === 'leavePartner') {
     localStorage.removeItem(AUTH_KEY);
+    localStorage.removeItem(SETUP_KEY);
     localStorage.removeItem(window.PocketStore.STORE_KEY);
+    await window.PocketStore.idbDel(AUTH_KEY);
+    await window.PocketStore.idbDel(SETUP_KEY);
+    await window.PocketStore.idbDel(window.PocketStore.STORE_KEY);
     location.reload();
   }
 });

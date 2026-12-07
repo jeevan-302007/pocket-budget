@@ -17,9 +17,11 @@ test('owner registration, single-use invite, and replay rejection', () => {
   assert.ok(accepted.token);
   assert.equal(accepted.role, 'monitor-view');
 
-  // Reusing same code fails
+  // Reusing same code fails with distinct "already used" message
   const replay = db.acceptInvite(inv.code);
-  assert.ok(replay.error);
+  assert.equal(replay.error, 'Code already used. Ask for a new one');
+  // Unknown code fails with "Code not found"
+  assert.equal(db.acceptInvite('XXXX-YYYY').error, 'Code not found');
   db.close();
 });
 
@@ -30,7 +32,7 @@ test('expired invite is rejected', () => {
   // Force expiry in the past
   db.raw.prepare('UPDATE invites SET expires_at = ?').run(Date.now() - 1000);
   const res = db.acceptInvite(inv.code);
-  assert.equal(res.error, 'Invite code expired');
+  assert.equal(res.error, 'Code expired. Ask for a new one');
   db.close();
 });
 
@@ -274,5 +276,192 @@ test('setup secret: wiped DB followed by owner re-upload with secret restores pa
       body: JSON.stringify({ since: 0, records: [] }),
     });
     assert.equal(afterOwner.status, 200);
+  });
+});
+
+test('setup key on join screen is rejected with clear message and changes nothing', async () => {
+  const secret = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  await withTestServer(secret, async ({ baseUrl, db }) => {
+    const res = await fetch(`${baseUrl}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: secret, label: 'Partner' }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.error, "This is the owner key. Don't share it. Ask your partner for a short invite code.");
+    assert.equal(db.hasOwner(), false);
+    assert.deepEqual(db.getPeopleStatus(), { partner: null, pendingInvite: null });
+  });
+});
+
+test('owner recovery reclaims ownership even if another device took the owner slot, preserving data', async () => {
+  const secret = 'test-setup-secret-recover-64chars-000000000000000000000000000000';
+  const wrongToken = 'wrong-device-token-1234567890';
+  const realOwnerToken = 'real-owner-token-1234567890';
+
+  await withTestServer(secret, async ({ baseUrl, db }) => {
+    // Wrong device registers as owner first
+    const wrongReg = await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${wrongToken}`,
+        'X-Pocket-Role': 'owner',
+        'X-Setup-Secret': secret,
+      },
+      body: JSON.stringify({
+        since: 0,
+        records: [{ kind: 'tx', id: 'tx-keep-1', data: { type: 'expense', title: 'Tea', category: 'Food', amount: 2000, date: '2026-12-06' }, updatedAt: 1000 }],
+      }),
+    });
+    assert.equal(wrongReg.status, 200);
+
+    // Wrong key on recover fails with 403
+    const badRecover = await fetch(`${baseUrl}/api/owner/recover`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${realOwnerToken}`,
+        'X-Setup-Secret': 'wrong-key',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(badRecover.status, 403);
+
+    // Real owner recovers with setup key
+    const okRecover = await fetch(`${baseUrl}/api/owner/recover`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${realOwnerToken}`,
+        'X-Setup-Secret': secret,
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(okRecover.status, 200);
+
+    // Wrong device is now locked out (401 revoked)
+    const wrongSync = await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${wrongToken}`,
+        'X-Pocket-Role': 'owner',
+      },
+      body: JSON.stringify({ since: 0, records: [] }),
+    });
+    assert.equal(wrongSync.status, 401);
+
+    // Real owner can sync and still has the data, and can create an invite
+    const ownerSync = await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${realOwnerToken}`,
+        'X-Pocket-Role': 'owner',
+      },
+      body: JSON.stringify({ since: 0, records: [] }),
+    });
+    assert.equal(ownerSync.status, 200);
+    const syncData = await ownerSync.json();
+    assert.ok(syncData.records.some(r => r.id === 'tx-keep-1'), 'Data preserved after owner recovery');
+
+    const invRes = await fetch(`${baseUrl}/api/invites`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${realOwnerToken}`,
+        'X-Pocket-Role': 'owner',
+      },
+      body: JSON.stringify({ role: 'monitor-view' }),
+    });
+    assert.equal(invRes.status, 200);
+    assert.ok((await invRes.json()).code);
+  });
+});
+
+test('partner stays connected after 30 days idle and sees distinct revoked message only when revoked', async () => {
+  const secret = 'test-setup-secret-idle-30d';
+  const ownerToken = 'owner-token-idle-test-0001';
+  await withTestServer(secret, async ({ baseUrl, db }) => {
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerToken}`,
+        'X-Pocket-Role': 'owner',
+        'X-Setup-Secret': secret,
+      },
+      body: JSON.stringify({ since: 0, records: [] }),
+    });
+    const inv = await (await fetch(`${baseUrl}/api/invites`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}`, 'X-Pocket-Role': 'owner' },
+      body: JSON.stringify({ role: 'monitor-view' }),
+    })).json();
+    const acc = await (await fetch(`${baseUrl}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: inv.code, label: 'Partner' }),
+    })).json();
+
+    // Simulate 30 days idle
+    const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    db.raw.prepare("UPDATE auth_tokens SET created_at = ?, last_seen = ? WHERE role != 'owner'").run(thirtyDaysAgo, thirtyDaysAgo);
+
+    const stillOk = await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${acc.token}`, 'X-Pocket-Role': 'monitor-view' },
+      body: JSON.stringify({ since: 0, records: [] }),
+    });
+    assert.equal(stillOk.status, 200);
+
+    // Now owner revokes -> partner gets 401 with "The owner removed your access"
+    await fetch(`${baseUrl}/api/people/partner`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${ownerToken}`, 'X-Pocket-Role': 'owner' },
+    });
+    const revokedRes = await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${acc.token}`, 'X-Pocket-Role': 'monitor-view' },
+      body: JSON.stringify({ since: 0, records: [] }),
+    });
+    assert.equal(revokedRes.status, 401);
+    const revokedBody = await revokedRes.json();
+    assert.equal(revokedBody.revoked, true);
+    assert.equal(revokedBody.error, 'The owner removed your access');
+  });
+});
+
+test('invite code typed in lowercase with extra spaces is accepted', async () => {
+  const secret = 'test-setup-secret-case-trim';
+  const ownerToken = 'owner-token-case-trim-0001';
+  await withTestServer(secret, async ({ baseUrl }) => {
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerToken}`,
+        'X-Pocket-Role': 'owner',
+        'X-Setup-Secret': secret,
+      },
+      body: JSON.stringify({ since: 0, records: [] }),
+    });
+    const inv = await (await fetch(`${baseUrl}/api/invites`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}`, 'X-Pocket-Role': 'owner' },
+      body: JSON.stringify({ role: 'monitor-view' }),
+    })).json();
+    const paddedLower = `  ${inv.code.toLowerCase()}  `;
+    const res = await fetch(`${baseUrl}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: paddedLower, label: 'Partner' }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(body.token);
+    assert.equal(body.role, 'monitor-view');
   });
 });

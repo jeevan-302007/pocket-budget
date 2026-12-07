@@ -18,12 +18,14 @@ Light, Apple-style budget app. Frontend: plain HTML/CSS/JS. Backend: Node.js + E
 - `DELETE /api/expenses/:id`, `DELETE /api/income/:id`
 - `POST /api/goals`, `PUT /api/goals/:id/add`, `DELETE /api/goals/:id`
 - `GET /healthz` – lightweight health check (`{ ok: true }`)
-- `POST /api/sync`, `POST /api/invites`, `POST /api/invites/accept`, `GET /api/people`, `PUT /api/people/role`, `DELETE /api/people/partner`
+- `POST /api/sync`, `POST /api/owner/recover`, `POST /api/invites`, `POST /api/invites/accept`, `GET /api/people`, `PUT /api/people/role`, `DELETE /api/people/partner`
 
 ### Deploying safely
-- In your hosting dashboard (e.g. Render → Environment tab), set the `SETUP_SECRET` environment variable to a long random value. Never commit this value to git.
+- In your hosting dashboard (e.g. Render → Environment tab), set the `SETUP_SECRET` environment variable to a long random value (e.g. 64 hex characters). Never commit this value to git, and never share it with anyone (not even your partner).
 - Without `SETUP_SECRET` set, the server refuses to register any new owner.
-- After a fresh deploy or server disk wipe, the first owner must enter that setup code in the app on their own device to register and restore sync.
+- After a fresh deploy or server disk wipe, the owner must enter that setup key on their own device to register and restore sync.
+- **Recovering owner access:** If another device ever took the owner slot or you switched phones, go to **Insights → Partner → Recover owner access** and enter your `SETUP_SECRET`. Your phone reclaims ownership without deleting any budget data.
+- **Changing the setup key later:** Update `SETUP_SECRET` in Render → Environment and redeploy. Changing `SETUP_SECRET` does **not** disconnect you or your partner if your database is intact; just enter the new key once in **Recover owner access** on your own phone so future server restarts can auto-reconnect. Your partner stays connected with her existing device token.
 
 ### Optional: Keep Render Free Tier Awake
 Render's free tier sleeps after ~15 minutes of inactivity. You can optionally point a free uptime monitor (like UptimeRobot) at `GET /healthz` every 5–10 minutes so the server stays warm.

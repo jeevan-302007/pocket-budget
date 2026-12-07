@@ -103,10 +103,19 @@
 </form></dialog>
 <dialog id="joinSheet"><form method="dialog" id="joinForm">
   <h3>Join partner's budget</h3>
-  <div id="iosInstallHint" class="ios-hint" hidden>Install first (Share → Add to Home Screen), then join inside the app.</div>
+  <div id="iosInstallHint" class="ios-hint" hidden>Install first (Share → Add to Home Screen), then open the app and tap Join</div>
   <p class="muted" style="margin:0;font-size:.9rem;text-align:center">Enter the single-use invite code from your partner. Your phone will stay connected privately.</p>
-  <input id="joinCode" placeholder="e.g. ABCD-EFGH" maxlength="12" required style="text-align:center;font-weight:700;letter-spacing:.08em;text-transform:uppercase">
-  <button class="primary">Connect</button><button class="plain" type="button" data-close>Cancel</button>
+  <input id="joinCode" placeholder="e.g. ABCD-EFGH" maxlength="128" required style="text-align:center;font-weight:700;letter-spacing:.08em;text-transform:uppercase">
+  <p id="joinError" class="join-error" hidden></p>
+  <button type="button" class="btn-sec" id="copyJoinCodeBtn" hidden>Copy code</button>
+  <button class="primary" id="joinSubmitBtn">Join</button><button class="plain" type="button" data-close>Cancel</button>
+</form></dialog>
+<dialog id="recoverSheet"><form method="dialog" id="recoverForm">
+  <h3>Owner setup key</h3>
+  <p class="muted" style="margin:0;font-size:.9rem;text-align:center">Enter your 64-character owner setup key to restore or reclaim owner access on this phone without deleting any data.</p>
+  <input id="recoverCode" type="password" autocomplete="off" placeholder="Enter owner setup key" required>
+  <p id="recoverError" class="join-error" hidden></p>
+  <button class="primary">Reclaim ownership</button><button class="plain" type="button" data-close>Cancel</button>
 </form></dialog>
 <dialog id="catSheet"><form method="dialog" id="catForm">
   <h3 id="catSheetTitle">New category</h3>

@@ -12,6 +12,14 @@ function isValidSetupSecret(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function isLooksLikeOwnerKey(code, setupSecret) {
+  if (typeof code !== 'string') return false;
+  const trimmed = code.trim();
+  if (!trimmed) return false;
+  if (isValidSetupSecret(trimmed, setupSecret)) return true;
+  return /^[0-9a-fA-F]{64}$/.test(trimmed);
+}
+
 function makeRateLimiter(maxHits, windowMs) {
   const hits = new Map();
   return (req, res, next) => {
@@ -78,15 +86,18 @@ function createApp(db, options = {}) {
         }
         db.registerOwner(token);
       } else {
-        return res.status(503).json({ error: 'Server restarted, waiting for owner to sync', serverWiped: true });
+        return res.status(503).json({ error: "Waiting for the owner's phone to reconnect", serverWiped: true });
       }
     }
 
-    const session = db.verifyToken(token);
-    if (!session) {
-      return res.status(401).json({ error: 'Access revoked or invalid token', revoked: true });
+    const tokenStatus = db.getTokenStatus(token);
+    if (tokenStatus.status === 'revoked') {
+      return res.status(401).json({ error: 'The owner removed your access', revoked: true });
     }
-    req.session = session;
+    if (tokenStatus.status !== 'ok') {
+      return res.status(401).json({ error: 'Connection no longer valid. Ask your partner for a new invite.', revoked: false });
+    }
+    req.session = tokenStatus.session;
     next();
   }
 
@@ -192,6 +203,21 @@ function createApp(db, options = {}) {
     res.json({ ...result, role: req.session.role });
   });
 
+  // Owner recovery: entering the setup key in Settings always lets the key holder reclaim ownership without deleting data
+  app.post('/api/owner/recover', inviteLimiter, (req, res) => {
+    const token = extractBearer(req);
+    if (!token || token.length < 16) return bad(res, 'Invalid device token');
+    if (!setupSecret) return res.status(428).json({ error: 'setup_required' });
+    const provided = typeof req.headers['x-setup-secret'] === 'string'
+      ? req.headers['x-setup-secret']
+      : (typeof req.body?.setupSecret === 'string' ? req.body.setupSecret : '');
+    if (!isValidSetupSecret(provided.trim(), setupSecret)) {
+      return res.status(403).json({ error: 'Invalid owner setup key', wrongSecret: true });
+    }
+    db.reclaimOwner(token);
+    res.json({ ok: true, role: 'owner' });
+  });
+
   // Sharing & People management
   app.post('/api/invites', requireAuth, requireOwner, (req, res) => {
     const role = req.body?.role === 'monitor-edit' ? 'monitor-edit' : 'monitor-view';
@@ -202,6 +228,12 @@ function createApp(db, options = {}) {
 
   app.post('/api/invites/accept', inviteLimiter, (req, res) => {
     const { code, label } = req.body || {};
+    if (isLooksLikeOwnerKey(code, setupSecret)) {
+      return res.status(400).json({
+        error: "This is the owner key. Don't share it. Ask your partner for a short invite code.",
+        code: 'OWNER_KEY_ON_JOIN',
+      });
+    }
     const result = db.acceptInvite(code, label);
     if (result.error) return bad(res, result.error);
     res.json(result);

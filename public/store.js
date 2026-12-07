@@ -9,6 +9,90 @@
 
   const STORE_KEY = 'pocket-store-v1';
   const DEVICE_KEY = 'pocket-device-id';
+  const IDB_NAME = 'pocket-idb-v1';
+  const IDB_STORE = 'kv';
+
+  function openIdb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    return new Promise(resolve => {
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbSet(key, value) {
+    const db = await openIdb();
+    if (!db) return;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(value, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async function idbDel(key) {
+    const db = await openIdb();
+    if (!db) return;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async function idbGet(key) {
+    const db = await openIdb();
+    if (!db) return null;
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(key);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbRestoreKeys(storage, keys) {
+    if (!storage) return;
+    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+      navigator.storage.persist().catch(() => {});
+    }
+    for (const k of keys) {
+      try {
+        const lsVal = storage.getItem(k);
+        if (lsVal !== null) {
+          await idbSet(k, lsVal);
+        } else {
+          const idbVal = await idbGet(k);
+          if (idbVal !== null && typeof idbVal === 'string') {
+            storage.setItem(k, idbVal);
+          }
+        }
+      } catch {}
+    }
+  }
 
   const DEFAULT_BUDGETS = [
     { category: 'Rent', planned: 500000 },
@@ -38,6 +122,7 @@
       if (!id) {
         id = uuid();
         storage.setItem(DEVICE_KEY, id);
+        idbSet(DEVICE_KEY, id);
       }
       return id;
     } catch {
@@ -106,7 +191,9 @@
 
     function saveState(state) {
       if (!storage) return;
-      storage.setItem(STORE_KEY, JSON.stringify(state));
+      const raw = JSON.stringify(state);
+      storage.setItem(STORE_KEY, raw);
+      idbSet(STORE_KEY, raw);
     }
 
     function ensureSeeded() {
@@ -290,10 +377,15 @@
 
   return {
     STORE_KEY,
+    DEVICE_KEY,
     DEFAULT_BUDGETS,
     uuid,
     pickWinner,
     mergeRecords,
     createLocalStore,
+    idbSet,
+    idbDel,
+    idbGet,
+    idbRestoreKeys,
   };
 });

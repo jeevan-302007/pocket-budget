@@ -16,7 +16,7 @@ for (const ext of ['', '-wal', '-shm']) {
 
 const PORT = 3457;
 const BASE = `http://localhost:${PORT}`;
-const server = spawn('node', ['server.js'], {
+let server = spawn('node', ['server.js'], {
   env: { ...process.env, PORT: String(PORT), DB_PATH, SETUP_SECRET: e2eSetupSecret },
   stdio: 'ignore',
 });
@@ -65,9 +65,43 @@ try {
   const inviteCode = (await owner.locator('.code-pill').innerText()).trim();
   assert.ok(inviteCode.length >= 8, 'Invite code generated');
 
-  // 2. Partner joins via invite link, sees Coffee category
+  // 2a. iPhone Safari tab opening ?invite=CODE must NOT consume the code and must show install hint + Copy button
+  const iosTabCtx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  });
+  const iosPage = await iosTabCtx.newPage();
+  await iosPage.goto(`${BASE}/?invite=${inviteCode}`, { waitUntil: 'networkidle' });
+  await iosPage.waitForSelector('#joinSheet[open]');
+  const iosHintVisible = await iosPage.locator('#iosInstallHint').isVisible();
+  const copyBtnVisible = await iosPage.locator('#copyJoinCodeBtn').isVisible();
+  const joinBtnHidden = await iosPage.locator('#joinSubmitBtn').isHidden();
+  assert.equal(iosHintVisible, true, 'iOS Safari tab shows install hint');
+  assert.equal(copyBtnVisible, true, 'iOS Safari tab shows Copy code button');
+  assert.equal(joinBtnHidden, true, 'iOS Safari tab hides Join button so code is not consumed');
+  await iosTabCtx.close();
+
+  // 2b. Setup key typed on partner join screen is rejected with clear message and changes nothing
   await partner.goto(`${BASE}/?invite=${inviteCode}`, { waitUntil: 'networkidle' });
+  await partner.waitForSelector('#joinSheet[open]');
+  await partner.fill('#joinCode', e2eSetupSecret);
+  await partner.click('#joinSubmitBtn');
+  await partner.waitForFunction(() => document.querySelector('#joinError')?.innerText.includes("This is the owner key"));
+
+  // 2c. Partner joins once in one tap with the real invite code, lands on Home, sees Coffee category
+  await partner.fill('#joinCode', inviteCode);
+  await partner.click('#joinSubmitBtn');
+  await partner.waitForFunction(() => !document.querySelector('#joinSheet')?.open);
   await partner.waitForFunction(() => document.querySelector('#cats')?.innerText.includes('Coffee'));
+
+  // Reusing the same invite code fails with "Code already used. Ask for a new one"
+  const replayRes = await partner.request.post(`${BASE}/api/invites/accept`, {
+    data: { code: inviteCode, label: 'Replay' },
+  });
+  assert.equal(replayRes.status(), 400);
+  assert.equal((await replayRes.json()).error, 'Code already used. Ask for a new one');
 
   // View-only partner cannot write: server returns 403
   const partnerToken = await partner.evaluate(() => JSON.parse(localStorage.getItem('pocket-auth-v1')).token);
@@ -131,11 +165,50 @@ try {
   });
   assert.equal(busCount, 1, 'No duplicate Bus pass entries');
 
-  // 5. Revoked partner is cut off (401)
+  // 4b. Partner stays connected after app restart (reload)
+  await partner.reload({ waitUntil: 'networkidle' });
+  await partner.waitForFunction(() => document.querySelector('#syncStatus')?.innerText === 'Synced', null, { timeout: 10000 });
+  await partner.waitForFunction(() => document.querySelector('#recent')?.innerText.includes('Latte'));
+
+  // 5. Server DB wipe -> partner sees waiting message (NOT revoked), owner auto-recovers, partner reconnects silently
+  server.kill();
+  await new Promise(r => setTimeout(r, 400));
+  for (const ext of ['', '-wal', '-shm']) {
+    try { fs.unlinkSync(DB_PATH + ext); } catch {}
+  }
+  server = spawn('node', ['server.js'], {
+    env: { ...process.env, PORT: String(PORT), DB_PATH, SETUP_SECRET: e2eSetupSecret },
+    stdio: 'ignore',
+  });
+  await new Promise(r => setTimeout(r, 800));
+
+  // Partner syncs before owner -> sees "Waiting for the owner's phone to reconnect", NOT "Access revoked"
+  await partner.click('#syncStatus');
+  await partner.waitForFunction(
+    () => document.querySelector('#syncStatus')?.innerText.includes("Waiting for the owner's phone to reconnect"),
+    null,
+    { timeout: 10000 }
+  );
+
+  // Owner syncs -> auto-re-registers with saved setup key and re-uploads partner token
+  await owner.click('#syncStatus');
+  await owner.waitForFunction(() => document.querySelector('#syncStatus')?.innerText === 'Synced', null, { timeout: 15000 });
+
+  // Partner syncs -> reconnects silently without a new invite!
+  await partner.click('#syncStatus');
+  await partner.waitForFunction(() => document.querySelector('#syncStatus')?.innerText === 'Synced', null, { timeout: 15000 });
+
+  // 6. Owner revokes partner -> partner sees "The owner removed your access" ONLY then
+  await owner.click('nav.tabs [data-v="ins"]');
+  await owner.waitForSelector('#revokePartner');
   await owner.click('#revokePartner');
   await owner.waitForTimeout(300);
   await partner.click('#syncStatus');
-  await partner.waitForFunction(() => document.querySelector('#syncStatus')?.innerText.includes('Access revoked'), null, { timeout: 10000 });
+  await partner.waitForFunction(
+    () => document.querySelector('#syncStatus')?.innerText.includes('The owner removed your access'),
+    null,
+    { timeout: 10000 }
+  );
 
   console.log('ALL TWO-CLIENT E2E CHECKS PASSED');
 } finally {
